@@ -10,6 +10,9 @@ func MempoolGetBlockHeightByNetwork(network uint) string {
 		return "https://litecoinspace.org/api/blocks/tip/height"
 	case BCH_MAINNET:
 		return "https://bch.fullstack.cash/v6/full-node/blockchain/getBlockCount"
+	case BCH_TESTNET:
+		// Chipnet tip is fetched via Electrum in sweep plugin; no public Esplora tip URL.
+		return ""
 	default:
 		panic("not support")
 	}
@@ -25,6 +28,8 @@ func MempoolGetBlockTransactionByNetwork(network uint) string {
 		return "https://litecoinspace.org/api/block/%s/txs/%d"
 	case BCH_MAINNET:
 		return "https://bchexplorer.cash/api/block/%s/txs/%d"
+	case BCH_TESTNET:
+		return ""
 	default:
 		panic("not support")
 	}
@@ -40,6 +45,8 @@ func MempoolGetBlockHashByNetwork(network uint) string {
 		return "https://litecoinspace.org/api/block-height/%d"
 	case BCH_MAINNET:
 		return "https://bchexplorer.cash/api/block-height/%d"
+	case BCH_TESTNET:
+		return ""
 	default:
 		panic("not support")
 	}
@@ -55,6 +62,8 @@ func MempoolGetBlockByNetwork(network uint) string {
 		return "https://litecoinspace.org/api/block/%s"
 	case BCH_MAINNET:
 		return "https://bchexplorer.cash/api/block/%s"
+	case BCH_TESTNET:
+		return ""
 	default:
 		panic("not support")
 	}
@@ -70,6 +79,8 @@ func MempoolGetTransctionByNetwork(network uint) string {
 		return "https://litecoinspace.org/api/tx/%s"
 	case BCH_MAINNET:
 		return "https://bchexplorer.cash/api/tx/%s"
+	case BCH_TESTNET:
+		return ""
 	default:
 		panic("not support")
 	}

@@ -53,7 +53,7 @@ func SweepBchTestnetBlockchain(ctx context.Context) {
 }
 
 func initBchTestnet(ctx context.Context) {
-	core.SetupLatestBlockHeight(ctx, bchTestnetClient, constant.BCH_TESTNET)
+	core.SetupBchLatestBlockHeight(ctx, bchTestnetClient, constant.BCH_TESTNET)
 
 	setup.SetupCacheBlockHeight(ctx, constant.BCH_TESTNET)
 

@@ -57,8 +57,14 @@ func EnabledAdapters() []Adapter {
 			}
 		}))
 	}
-	if cfg.Bch && mainnetMode {
-		out = append(out, NewFuncAdapter(constant.BCH_MAINNET, "bitcoincash", mainnet.SweepBchBlockchain))
+	if cfg.Bch {
+		out = append(out, NewFuncAdapter(pickChain(mainnetMode, constant.BCH_MAINNET, constant.BCH_TESTNET), "bitcoincash", func(ctx context.Context) {
+			if mainnetMode {
+				mainnet.SweepBchBlockchain(ctx)
+			} else {
+				testnet.SweepBchTestnetBlockchain(ctx)
+			}
+		}))
 	}
 	if cfg.Tron {
 		out = append(out, NewFuncAdapter(pickChain(mainnetMode, constant.TRON_MAINNET, constant.TRON_NILE), "tron", func(ctx context.Context) {

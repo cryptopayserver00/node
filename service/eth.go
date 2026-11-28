@@ -14,6 +14,7 @@ import (
 	"node/sweep/utils/erc20"
 	"node/utils"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bradfitz/gomemcache/memcache"
@@ -23,6 +24,8 @@ import (
 var (
 	// txs-chainId-address (v2 invalidates pre-dedupe cache entries)
 	constantTransactionHistory = "txs-v2-%d-%s"
+	// Keep wallet history reasonably fresh without hammering explorers.
+	transactionHistoryCacheTTL = int32(45)
 	// tx-chainId-hash
 	constantOneTransactionHistory = "tx-%d-%s"
 	// tx-pending-chainId-hash
@@ -130,8 +133,8 @@ func (n *NService) FetchEthTransactionsByAlchemy(ctx context.Context, req reques
 }
 
 func (n *NService) FetchEvmTransactionsByAlchemy(ctx context.Context, req request.GetChainTransactions) ([]response.ClientTransaction, error) {
-	client.URL = constant.GetAlchemyRPCUrlByChainId(req.ChainId)
-	if client.URL == "" {
+	alchemyURL := constant.GetAlchemyRPCUrlByChainId(req.ChainId)
+	if alchemyURL == "" {
 		return nil, errors.New("alchemy rpc url is empty")
 	}
 
@@ -174,14 +177,30 @@ func (n *NService) FetchEvmTransactionsByAlchemy(ctx context.Context, req reques
 		},
 	}
 
-	if err := client.HTTPPost(ctx, fromPayload, &fromRpcAlchemyTxs); err != nil {
-		global.NODE_LOG.Error(err.Error())
-		return nil, err
-	}
+	var fromErr, toErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		httpClient := client
+		httpClient.URL = alchemyURL
+		fromErr = httpClient.HTTPPost(ctx, fromPayload, &fromRpcAlchemyTxs)
+	}()
+	go func() {
+		defer wg.Done()
+		httpClient := client
+		httpClient.URL = alchemyURL
+		toErr = httpClient.HTTPPost(ctx, toPayload, &toRpcAlchemyTxs)
+	}()
+	wg.Wait()
 
-	if err := client.HTTPPost(ctx, toPayload, &toRpcAlchemyTxs); err != nil {
-		global.NODE_LOG.Error(err.Error())
-		return nil, err
+	if fromErr != nil {
+		global.NODE_LOG.Error(fromErr.Error())
+		return nil, fromErr
+	}
+	if toErr != nil {
+		global.NODE_LOG.Error(toErr.Error())
+		return nil, toErr
 	}
 
 	transfers = append(transfers, fromRpcAlchemyTxs.Result.Transfers...)
@@ -214,7 +233,7 @@ func (n *NService) FetchEvmTransactionsByAlchemy(ctx context.Context, req reques
 			_ = global.NODE_MEMCACHE.Set(&memcache.Item{
 				Key:        fmt.Sprintf(constantTransactionHistory, req.ChainId, strings.ToLower(req.Address)),
 				Value:      byteTxs,
-				Expiration: 300,
+				Expiration: transactionHistoryCacheTTL,
 			})
 		}
 	}

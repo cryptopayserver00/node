@@ -16,6 +16,7 @@ import (
 	"node/utils/electrum"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -85,12 +86,7 @@ func bchEsploraMempoolURL(chainId uint, address string) string {
 func bchElectrumEndpoints(chainId uint) []electrum.Endpoint {
 	switch chainId {
 	case constant.BCH_TESTNET:
-		// Public chipnet Fulcrum servers (BCH "testnet" in this stack is chipnet).
-		return []electrum.Endpoint{
-			{Host: "chipnet.imaginary.cash", Port: 50002, TLS: true},
-			{Host: "chipnet.bch.ninja", Port: 50002, TLS: true},
-			{Host: "blackie.c3-soft.com", Port: 64002, TLS: true},
-		}
+		return electrum.BchChipnetEndpoints()
 	case constant.BCH_MAINNET:
 		return []electrum.Endpoint{
 			{Host: "electrum.imaginary.cash", Port: 50002, TLS: true},
@@ -192,28 +188,43 @@ func (n *NService) fetchBchTransactionsEsplora(ctx context.Context, chainId uint
 		return nil, fmt.Errorf("no bch esplora url for chain %d", chainId)
 	}
 
-	var raw []blockstream.TransactionResponse
-	var lastErr error
-	for _, u := range confirmedURLs {
-		var rows []blockstream.TransactionResponse
-		if err := bchHTTPGetJSON(ctx, u, &rows); err != nil {
-			lastErr = err
-			continue
-		}
-		raw = append(raw, rows...)
-		break
-	}
+	var (
+		confirmed []blockstream.TransactionResponse
+		pending   []blockstream.TransactionResponse
+		lastErr   error
+		wg        sync.WaitGroup
+	)
 
-	// Mempool is best-effort; never discard a successful confirmed list.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for _, u := range confirmedURLs {
+			var rows []blockstream.TransactionResponse
+			if err := bchHTTPGetJSON(ctx, u, &rows); err != nil {
+				lastErr = err
+				continue
+			}
+			confirmed = rows
+			return
+		}
+	}()
+
 	if memURL := bchEsploraMempoolURL(chainId, address); memURL != "" {
-		var pending []blockstream.TransactionResponse
-		if err := bchHTTPGetJSON(ctx, memURL, &pending); err != nil {
-			global.NODE_LOG.Error(fmt.Sprintf("bch esplora mempool optional: %v", err))
-		} else {
-			raw = append(raw, pending...)
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var rows []blockstream.TransactionResponse
+			if err := bchHTTPGetJSON(ctx, memURL, &rows); err != nil {
+				global.NODE_LOG.Error(fmt.Sprintf("bch esplora mempool optional: %v", err))
+				return
+			}
+			pending = rows
+		}()
 	}
 
+	wg.Wait()
+
+	raw := append(confirmed, pending...)
 	if len(raw) == 0 {
 		if lastErr != nil {
 			return nil, lastErr
@@ -360,22 +371,51 @@ func (n *NService) fetchBchTransactionsElectrum(ctx context.Context, chainId uin
 		history = history[len(history)-maxTxs:]
 	}
 
-	prevCache := make(map[string]*bchElectrumVerboseTx)
-	getTx := func(txid string) (*bchElectrumVerboseTx, error) {
+	var (
+		prevCache = make(map[string]*bchElectrumVerboseTx)
+		cacheMu   sync.Mutex
+	)
+	fetchTx := func(txid string) (*bchElectrumVerboseTx, error) {
 		if txid == "" {
 			return nil, fmt.Errorf("empty txid")
 		}
+		cacheMu.Lock()
 		if cached, ok := prevCache[txid]; ok {
+			cacheMu.Unlock()
 			return cached, nil
 		}
+		cacheMu.Unlock()
+
 		var tx bchElectrumVerboseTx
 		if err := electrum.Call(ctx, ep, "blockchain.transaction.get", []any{txid, true}, &tx); err != nil {
 			return nil, err
 		}
+		cacheMu.Lock()
 		prevCache[txid] = &tx
+		cacheMu.Unlock()
 		return &tx, nil
 	}
 
+	// Prefetch history txs in parallel so decode can mostly hit cache.
+	const workers = 8
+	jobs := make(chan string, len(history))
+	var prefetchWG sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		prefetchWG.Add(1)
+		go func() {
+			defer prefetchWG.Done()
+			for txid := range jobs {
+				_, _ = fetchTx(txid)
+			}
+		}()
+	}
+	for _, item := range history {
+		jobs <- item.TxHash
+	}
+	close(jobs)
+	prefetchWG.Wait()
+
+	getTx := fetchTx
 	out := make([]response.ClientTransaction, 0, len(history))
 	for i := len(history) - 1; i >= 0; i-- {
 		item := history[i]

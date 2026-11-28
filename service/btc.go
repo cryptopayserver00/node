@@ -15,6 +15,7 @@ import (
 	"node/utils"
 	"sort"
 	"strconv"
+	"sync"
 
 	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/gin-gonic/gin"
@@ -220,47 +221,77 @@ func (n *NService) writeBtcTxCache(chainId uint, address string, txs []response.
 	_ = global.NODE_MEMCACHE.Set(&memcache.Item{
 		Key:        fmt.Sprintf(constantTransactionHistory, chainId, address),
 		Value:      raw,
-		Expiration: 300,
+		Expiration: transactionHistoryCacheTTL,
 	})
 }
 
 // fetchBtcTransactionsLive pulls confirmed + mempool txs from Esplora-compatible APIs.
 func (n *NService) fetchBtcTransactionsLive(ctx context.Context, chainId uint, address string) ([]response.ClientBtcTxResponse, error) {
-	var raw []blockstream.TransactionResponse
-
-	appendFrom := func(url string) error {
-		if url == "" {
-			return fmt.Errorf("empty url")
-		}
-		httpClient := client
-		httpClient.URL = url
-		var rows []blockstream.TransactionResponse
-		if err := httpClient.HTTPGet(ctx, &rows); err != nil {
-			return err
-		}
-		raw = append(raw, rows...)
-		return nil
-	}
-
 	blockstreamURL := fmt.Sprintf("%s/address/%s/txs", constant.GetBlcokStreamHttpUrlByNetwork(chainId), address)
 	mempoolTxURL := fmt.Sprintf(constant.MempoolGetAddressTxsByNetwork(chainId), address)
 	mempoolPendingURL := fmt.Sprintf(constant.MempoolGetAddressMempoolTxsByNetwork(chainId), address)
 
+	fetchRows := func(rawURL string) ([]blockstream.TransactionResponse, error) {
+		if rawURL == "" {
+			return nil, fmt.Errorf("empty url")
+		}
+		httpClient := client
+		httpClient.URL = rawURL
+		var rows []blockstream.TransactionResponse
+		if err := httpClient.HTTPGet(ctx, &rows); err != nil {
+			return nil, err
+		}
+		return rows, nil
+	}
+
+	var (
+		blockstreamRows []blockstream.TransactionResponse
+		mempoolRows     []blockstream.TransactionResponse
+		pendingRows     []blockstream.TransactionResponse
+		bsErr, mpErr, pendErr error
+		wg              sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		blockstreamRows, bsErr = fetchRows(blockstreamURL)
+	}()
+	go func() {
+		defer wg.Done()
+		mempoolRows, mpErr = fetchRows(mempoolTxURL)
+	}()
+	go func() {
+		defer wg.Done()
+		pendingRows, pendErr = fetchRows(mempoolPendingURL)
+	}()
+	wg.Wait()
+
+	var raw []blockstream.TransactionResponse
 	var lastErr error
-	if err := appendFrom(blockstreamURL); err != nil {
-		lastErr = err
-		global.NODE_LOG.Error(fmt.Sprintf("btc blockstream txs: %v", err))
-		if err := appendFrom(mempoolTxURL); err != nil {
-			lastErr = err
-			global.NODE_LOG.Error(fmt.Sprintf("btc mempool txs: %v", err))
-		}
+	if bsErr != nil {
+		lastErr = bsErr
+		global.NODE_LOG.Error(fmt.Sprintf("btc blockstream txs: %v", bsErr))
 	}
-	if err := appendFrom(mempoolPendingURL); err != nil {
-		global.NODE_LOG.Error(fmt.Sprintf("btc mempool pending txs: %v", err))
+	if mpErr != nil {
+		global.NODE_LOG.Error(fmt.Sprintf("btc mempool txs: %v", mpErr))
 		if lastErr == nil {
-			lastErr = err
+			lastErr = mpErr
 		}
 	}
+	if pendErr != nil {
+		global.NODE_LOG.Error(fmt.Sprintf("btc mempool pending txs: %v", pendErr))
+		if lastErr == nil {
+			lastErr = pendErr
+		}
+	}
+
+	// Prefer blockstream confirmed history; fall back to mempool.com confirmed list.
+	if len(blockstreamRows) > 0 {
+		raw = append(raw, blockstreamRows...)
+	} else if len(mempoolRows) > 0 {
+		raw = append(raw, mempoolRows...)
+	}
+	raw = append(raw, pendingRows...)
 
 	if len(raw) == 0 {
 		if lastErr != nil {
@@ -350,7 +381,7 @@ func (n *NService) UpdateBtcTransactionsForBlockStream(ctx context.Context, chai
 	err = global.NODE_MEMCACHE.Set(&memcache.Item{
 		Key:        fmt.Sprintf(constantTransactionHistory, chainId, address),
 		Value:      byteTxs,
-		Expiration: 86400,
+		Expiration: transactionHistoryCacheTTL,
 	})
 	if err != nil {
 		global.NODE_LOG.Error(err.Error())
@@ -410,7 +441,7 @@ func (n *NService) UpdateBtcTransactionsForTatum(ctx context.Context, chainId ui
 	err = global.NODE_MEMCACHE.Set(&memcache.Item{
 		Key:        fmt.Sprintf(constantTransactionHistory, chainId, adress),
 		Value:      byteTxs,
-		Expiration: 86400,
+		Expiration: transactionHistoryCacheTTL,
 	})
 	if err != nil {
 		global.NODE_LOG.Error(err.Error())

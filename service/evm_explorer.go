@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bradfitz/gomemcache/memcache"
@@ -87,7 +88,7 @@ func (n *NService) GetEvmTransactionsByExplorer(
 			_ = global.NODE_MEMCACHE.Set(&memcache.Item{
 				Key:        cacheKey,
 				Value:      raw,
-				Expiration: 300, // longer TTL to reduce explorer 429 storms
+				Expiration: transactionHistoryCacheTTL,
 			})
 		}
 	}
@@ -133,7 +134,24 @@ func (n *NService) fetchEvmExplorerTransactionsFromBase(
 	normalURL := constant.BuildExplorerTxListURL(base, address, 1, 50)
 	tokenURL := constant.BuildExplorerTokenTxURL(base, address, 1, 50)
 
-	normalTxs, normalErr := n.getExplorerNormalTxs(ctx, normalURL)
+	var (
+		normalTxs []explorerNormalTx
+		tokenTxs  []explorerTokenTx
+		normalErr error
+		tokenErr  error
+		wg        sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		normalTxs, normalErr = n.getExplorerNormalTxs(ctx, normalURL)
+	}()
+	go func() {
+		defer wg.Done()
+		tokenTxs, tokenErr = n.getExplorerTokenTxs(ctx, tokenURL)
+	}()
+	wg.Wait()
+
 	if normalErr != nil {
 		global.NODE_LOG.Error(fmt.Sprintf("explorer txlist chain=%d: %v", chainId, normalErr))
 	} else {
@@ -146,10 +164,6 @@ func (n *NService) fetchEvmExplorerTransactionsFromBase(
 		}
 	}
 
-	// Brief pause between list calls to stay under free-tier burst limits.
-	time.Sleep(200 * time.Millisecond)
-
-	tokenTxs, tokenErr := n.getExplorerTokenTxs(ctx, tokenURL)
 	if tokenErr != nil {
 		global.NODE_LOG.Error(fmt.Sprintf("explorer tokentx chain=%d: %v", chainId, tokenErr))
 	} else {

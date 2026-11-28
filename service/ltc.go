@@ -264,7 +264,7 @@ func (n *NService) UpdateLtcTransactionsForTatum(ctx context.Context, req reques
 	err = global.NODE_MEMCACHE.Set(&memcache.Item{
 		Key:        fmt.Sprintf(constantTransactionHistory, req.ChainId, req.Address),
 		Value:      byteTxs,
-		Expiration: 86400,
+		Expiration: transactionHistoryCacheTTL,
 	})
 	if err != nil {
 		global.NODE_LOG.Error(err.Error())

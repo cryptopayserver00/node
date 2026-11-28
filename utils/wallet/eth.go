@@ -11,6 +11,7 @@ import (
 	sweepUtils "node/sweep/utils"
 	"node/sweep/utils/erc20"
 	"node/utils"
+	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -124,11 +125,45 @@ func GetTransactionSenderFromTx(tx *types.Transaction) (string, error) {
 	return from.String(), err
 }
 
+// evmRPCCandidates returns ordered RPC URLs for transfers: pool pick first,
+// then remaining configured endpoints, then Alchemy as last resort.
+func evmRPCCandidates(chainId uint) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(u string) {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			return
+		}
+		if _, ok := seen[u]; ok {
+			return
+		}
+		seen[u] = struct{}{}
+		out = append(out, u)
+	}
+	add(constant.GetRPCUrlByChainId(chainId))
+	for _, u := range constant.GetAllRPCUrlByChainId(chainId) {
+		add(u)
+	}
+	add(constant.GetAlchemyRPCUrlByChainId(chainId))
+	return out
+}
+
+func isNonRetriableEvmTransferErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "insufficient") ||
+		strings.Contains(msg, "contract address not found") ||
+		strings.Contains(msg, "transaction failed on-chain") ||
+		strings.Contains(msg, "chain not support")
+}
+
 func SendEthTransfer(ctx context.Context, chainId uint, pri, pub, toAddress string, sendVal string) (hash string, err error) {
-	rpc := constant.GetRPCUrlByChainId(chainId)
-	if rpc == "" {
-		err = errors.New("chain not support")
-		return
+	rpcs := evmRPCCandidates(chainId)
+	if len(rpcs) == 0 {
+		return "", errors.New("chain not support")
 	}
 
 	const decimals = 18
@@ -139,26 +174,46 @@ func SendEthTransfer(ctx context.Context, chainId uint, pri, pub, toAddress stri
 		return "", err
 	}
 
-	// Pre-check native balance (value only; gas is paid on top).
-	if bal, balErr := GetEthBalanceByAddress(ctx, rpc, pub); balErr != nil {
-		global.NODE_LOG.Error(balErr.Error())
-	} else if bal != nil && bal.Cmp(sendValue) < 0 {
-		return "", fmt.Errorf(
-			"faucet wallet insufficient native balance on chain %d (need %s, have %s)",
-			chainId, sendVal, utils.CalculateBalance(bal, decimals),
-		)
-	}
+	var lastErr error
+	for _, rpc := range rpcs {
+		bal, balErr := GetEthBalanceByAddress(ctx, rpc, pub)
+		if balErr != nil {
+			constant.ReportRPCFailure(chainId, rpc)
+			lastErr = balErr
+			global.NODE_LOG.Error(fmt.Sprintf("evm rpc balance failed chain=%d rpc=%s: %v", chainId, rpc, balErr))
+			continue
+		}
+		constant.ReportRPCSuccess(chainId, rpc)
+		if bal != nil && bal.Cmp(sendValue) < 0 {
+			return "", fmt.Errorf(
+				"faucet wallet insufficient native balance on chain %d (need %s, have %s)",
+				chainId, sendVal, utils.CalculateBalance(bal, decimals),
+			)
+		}
 
-	// gasLimit=0 → CallWalletTransactionCore estimates (Glamsterdam: new accounts need ~204600).
-	hash, err = CallEthTransfer(ctx, chainId, rpc, pri, pub, toAddress, sendValue, 0)
-	return
+		// gasLimit=0 → CallWalletTransactionCore estimates (Glamsterdam: new accounts need ~204600).
+		hash, err = CallEthTransfer(ctx, chainId, rpc, pri, pub, toAddress, sendValue, 0)
+		if err == nil {
+			constant.ReportRPCSuccess(chainId, rpc)
+			return hash, nil
+		}
+		constant.ReportRPCFailure(chainId, rpc)
+		lastErr = err
+		global.NODE_LOG.Error(fmt.Sprintf("evm native transfer failed chain=%d rpc=%s: %v", chainId, rpc, err))
+		if isNonRetriableEvmTransferErr(err) {
+			return "", err
+		}
+	}
+	if lastErr != nil {
+		return "", lastErr
+	}
+	return "", errors.New("no rpc available")
 }
 
 func SendEthTokenTransfer(ctx context.Context, chainId uint, pri, pub, toAddress, coin string, sendVal string) (hash string, err error) {
-	rpc := constant.GetRPCUrlByChainId(chainId)
-	if rpc == "" {
-		err = errors.New("chain not support")
-		return
+	rpcs := evmRPCCandidates(chainId)
+	if len(rpcs) == 0 {
+		return "", errors.New("chain not support")
 	}
 
 	isSupport, _, contractAddress, decimals := sweepUtils.GetContractInfoByChainIdAndSymbol(chainId, coin)
@@ -172,17 +227,38 @@ func SendEthTokenTransfer(ctx context.Context, chainId uint, pri, pub, toAddress
 		return "", err
 	}
 
-	bal, balErr := CallTokenBalanceOf(ctx, rpc, pub, contractAddress)
-	if balErr != nil {
-		global.NODE_LOG.Error(balErr.Error())
-	} else if bal != nil && bal.Cmp(sendValue) < 0 {
-		return "", fmt.Errorf(
-			"faucet wallet insufficient %s balance on chain %d (need %s, have %s)",
-			coin, chainId, sendVal, utils.CalculateBalance(bal, decimals),
-		)
-	}
+	var lastErr error
+	for _, rpc := range rpcs {
+		bal, balErr := CallTokenBalanceOf(ctx, rpc, pub, contractAddress)
+		if balErr != nil {
+			constant.ReportRPCFailure(chainId, rpc)
+			lastErr = balErr
+			global.NODE_LOG.Error(fmt.Sprintf("evm rpc token balance failed chain=%d rpc=%s: %v", chainId, rpc, balErr))
+			continue
+		}
+		constant.ReportRPCSuccess(chainId, rpc)
+		if bal != nil && bal.Cmp(sendValue) < 0 {
+			return "", fmt.Errorf(
+				"faucet wallet insufficient %s balance on chain %d (need %s, have %s)",
+				coin, chainId, sendVal, utils.CalculateBalance(bal, decimals),
+			)
+		}
 
-	// gasLimit=0 → core estimates with buffer / token floor.
-	hash, err = CallTokenTransfer(ctx, chainId, rpc, pri, pub, toAddress, contractAddress, sendValue, 0)
-	return
+		// gasLimit=0 → core estimates with buffer / token floor.
+		hash, err = CallTokenTransfer(ctx, chainId, rpc, pri, pub, toAddress, contractAddress, sendValue, 0)
+		if err == nil {
+			constant.ReportRPCSuccess(chainId, rpc)
+			return hash, nil
+		}
+		constant.ReportRPCFailure(chainId, rpc)
+		lastErr = err
+		global.NODE_LOG.Error(fmt.Sprintf("evm token transfer failed chain=%d rpc=%s: %v", chainId, rpc, err))
+		if isNonRetriableEvmTransferErr(err) {
+			return "", err
+		}
+	}
+	if lastErr != nil {
+		return "", lastErr
+	}
+	return "", errors.New("no rpc available")
 }

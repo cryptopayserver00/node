@@ -46,7 +46,8 @@ import (
 
 // 	OPSepoliaRPC = []string{
 // 		"https://sepolia.optimism.io",
-// 		"https://endpoints.omniatech.io/v1/op/sepolia/public",
+// 		"https://optimism-sepolia-rpc.publicnode.com",
+// 		"https://optimism-sepolia.drpc.org",
 // 	}
 
 // 	ArbitrumOneRPC = []string{
@@ -81,6 +82,8 @@ import (
 // 	PolTestnetRPC = []string{
 // 		"https://polygon-amoy-bor-rpc.publicnode.com",
 // 		"https://rpc-amoy.polygon.technology",
+// 		"https://polygon-amoy.drpc.org",
+// 		"https://polygon-amoy.llamarpc.com",
 // 	}
 
 // 	AvaxMainnetRPC = []string{
@@ -88,9 +91,9 @@ import (
 // 	}
 
 // 	AvaxTestnetRPC = []string{
-// 		"https://ava-testnet.public.blastapi.io/ext/bc/C/rpc",
-// 		"https://endpoints.omniatech.io/v1/avax/fuji/public",
 // 		"https://api.avax-test.network/ext/bc/C/rpc",
+// 		"https://avalanche-fuji-c-chain-rpc.publicnode.com",
+// 		"https://avalanche-fuji.drpc.org",
 // 	}
 
 // 	BaseMainnetRPC = []string{
@@ -100,8 +103,9 @@ import (
 // 	}
 
 // 	BaseSepoliaRPC = []string{
-// 		"https://base-sepolia-rpc.publicnode.com",
 // 		"https://sepolia.base.org",
+// 		"https://base-sepolia-rpc.publicnode.com",
+// 		"https://base-sepolia.drpc.org",
 // 		"https://base-sepolia.gateway.tenderly.co",
 // 	}
 

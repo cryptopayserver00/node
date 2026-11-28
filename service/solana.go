@@ -13,6 +13,7 @@ import (
 	"node/utils"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -230,31 +231,53 @@ func (n *NService) fetchSolanaParsedTransactions(ctx context.Context, chainId ui
 
 		var items []solanaTxRPCResponse
 		if err := json.Unmarshal(raw, &items); err != nil {
-			// Some RPCs reject batches; fall back to sequential.
+			// Some RPCs reject batches; fall back to parallel single-tx fetches.
 			items = make([]solanaTxRPCResponse, len(signatures))
-			okAny := false
-			for i, sig := range signatures {
-				payload := map[string]any{
-					"jsonrpc": "2.0",
-					"id":      1,
-					"method":  "getTransaction",
-					"params": []any{
-						sig,
-						map[string]any{
-							"encoding":                       "jsonParsed",
-							"commitment":                     "confirmed",
-							"maxSupportedTransactionVersion": 0,
-						},
-					},
-				}
-				var one solanaTxRPCResponse
-				if err := solanaRPCPost(ctx, chainId, rpc, payload, &one); err != nil {
-					lastErr = err
-					continue
-				}
-				items[i] = one
-				okAny = true
+			var (
+				okAny bool
+				mu    sync.Mutex
+				wg    sync.WaitGroup
+			)
+			const workers = 8
+			jobs := make(chan int, len(signatures))
+			for w := 0; w < workers; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for i := range jobs {
+						sig := signatures[i]
+						payload := map[string]any{
+							"jsonrpc": "2.0",
+							"id":      1,
+							"method":  "getTransaction",
+							"params": []any{
+								sig,
+								map[string]any{
+									"encoding":                       "jsonParsed",
+									"commitment":                     "confirmed",
+									"maxSupportedTransactionVersion": 0,
+								},
+							},
+						}
+						var one solanaTxRPCResponse
+						if err := solanaRPCPost(ctx, chainId, rpc, payload, &one); err != nil {
+							mu.Lock()
+							lastErr = err
+							mu.Unlock()
+							continue
+						}
+						mu.Lock()
+						items[i] = one
+						okAny = true
+						mu.Unlock()
+					}
+				}()
 			}
+			for i := range signatures {
+				jobs <- i
+			}
+			close(jobs)
+			wg.Wait()
 			if !okAny {
 				continue
 			}

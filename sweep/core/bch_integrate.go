@@ -18,11 +18,16 @@ import (
 
 func SetupBchLatestBlockHeight(ctx context.Context, client NODE_Client.Client, chainId uint) {
 	var blockHeight int64
-	switch global.NODE_CONFIG.BlockchainPlugin.BitcoinCash {
-	case Tatum:
-		// blockHeight = plugin.GetBchBlockHeightByTatum(ctx, client, chainId)
-	case Mempool:
-		blockHeight = plugin.GetBchBlockHeightByMempool(ctx, client, chainId)
+	if chainId == constant.BCH_TESTNET {
+		// Chipnet has no public Esplora; tip comes from Fulcrum/Electrum.
+		blockHeight = plugin.GetBchBlockHeightByElectrum(ctx, chainId)
+	} else {
+		switch global.NODE_CONFIG.BlockchainPlugin.BitcoinCash {
+		case Tatum:
+			// blockHeight = plugin.GetBchBlockHeightByTatum(ctx, client, chainId)
+		case Mempool:
+			blockHeight = plugin.GetBchBlockHeightByMempool(ctx, client, chainId)
+		}
 	}
 
 	if blockHeight > 0 {
@@ -73,14 +78,18 @@ func SweepBchBlockchainTransaction(
 			defer utils.HandlePanic()
 
 			var err error
-			switch global.NODE_CONFIG.BlockchainPlugin.BitcoinCash {
-			// case Tatum:
-			// 	err = plugin.HandleBchBlockTransactionsByTatum(ctx, client, chainId, publicKey, height, constantPendingTransaction)
-			case Mempool:
-				err = plugin.HandleBchBlockTransactionsByMempool(ctx, client, chainId, publicKey, height, constantPendingTransaction)
-			default:
-				global.NODE_LOG.Error("not found the plugin of bitcoin cash chain")
-				return
+			if chainId == constant.BCH_TESTNET {
+				err = plugin.HandleBchBlockTransactionsByElectrum(ctx, chainId, publicKey, height, constantPendingTransaction)
+			} else {
+				switch global.NODE_CONFIG.BlockchainPlugin.BitcoinCash {
+				// case Tatum:
+				// 	err = plugin.HandleBchBlockTransactionsByTatum(ctx, client, chainId, publicKey, height, constantPendingTransaction)
+				case Mempool:
+					err = plugin.HandleBchBlockTransactionsByMempool(ctx, client, chainId, publicKey, height, constantPendingTransaction)
+				default:
+					global.NODE_LOG.Error("not found the plugin of bitcoin cash chain")
+					return
+				}
 			}
 			if err != nil {
 				if _, rpushErr := redisq.EnqueueUnique(ctx, constantPendingBlock, strconv.FormatInt(height, 10)); rpushErr != nil {
@@ -116,13 +125,17 @@ func SweepBchBlockchainTransactionDetails(
 		return
 	}
 
-	switch global.NODE_CONFIG.BlockchainPlugin.BitcoinCash {
-	// case Tatum:
-	// 	err = plugin.HandleBchTransactionDetailsByTatum(ctx, client, chainId, publicKey, constantPendingTransaction, txHash)
-	case Mempool:
-		err = plugin.HandleBchTransactionDetailsByMempool(ctx, client, chainId, publicKey, constantPendingTransaction, txHash)
-	default:
-		return
+	if chainId == constant.BCH_TESTNET {
+		err = plugin.HandleBchTransactionDetailsByElectrum(ctx, chainId, publicKey, txHash)
+	} else {
+		switch global.NODE_CONFIG.BlockchainPlugin.BitcoinCash {
+		// case Tatum:
+		// 	err = plugin.HandleBchTransactionDetailsByTatum(ctx, client, chainId, publicKey, constantPendingTransaction, txHash)
+		case Mempool:
+			err = plugin.HandleBchTransactionDetailsByMempool(ctx, client, chainId, publicKey, constantPendingTransaction, txHash)
+		default:
+			return
+		}
 	}
 
 	if err != nil {
@@ -184,13 +197,17 @@ func SweepBchBlockchainPendingBlock(
 		return
 	}
 
-	switch global.NODE_CONFIG.BlockchainPlugin.BitcoinCash {
-	// case Tatum:
-	// 	err = plugin.HandleBchPendingBlockByTatum(ctx, client, chainId, publicKey, constantPendingBlock, constantPendingTransaction, blockHeight, blockHeightInt)
-	case Mempool:
-		err = plugin.HandleBchPendingBlockByMempool(ctx, client, chainId, publicKey, constantPendingBlock, constantPendingTransaction, blockHeight, blockHeightInt)
-	default:
-		return
+	if chainId == constant.BCH_TESTNET {
+		err = plugin.HandleBchPendingBlockByElectrum(ctx, chainId, publicKey, constantPendingTransaction, blockHeightInt)
+	} else {
+		switch global.NODE_CONFIG.BlockchainPlugin.BitcoinCash {
+		// case Tatum:
+		// 	err = plugin.HandleBchPendingBlockByTatum(ctx, client, chainId, publicKey, constantPendingBlock, constantPendingTransaction, blockHeight, blockHeightInt)
+		case Mempool:
+			err = plugin.HandleBchPendingBlockByMempool(ctx, client, chainId, publicKey, constantPendingBlock, constantPendingTransaction, blockHeight, blockHeightInt)
+		default:
+			return
+		}
 	}
 
 	if err != nil {
