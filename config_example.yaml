@@ -21,6 +21,7 @@ security:
     - "http://localhost:3000"
 
 # CoinGecko 价格源（逗号分隔多个 demo key）
+# CoinGecko 不可用时自动降级：Binance → CoinCap（免费免 key，仅 USD）
 coingecko:
   api-key: "CG-xxx"
 
@@ -139,7 +140,7 @@ freecoin:
     mnemonic: ""
 
 coingecko:
-  # comma-separated CoinGecko demo API keys
+  # comma-separated CoinGecko demo API keys; failover: Binance → CoinCap
   api-key: ""
 
 key:

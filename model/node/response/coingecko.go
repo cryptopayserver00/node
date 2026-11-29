@@ -91,5 +91,6 @@ type CustomCoingeckoPrice struct {
 }
 
 type CryptoPriceMeta struct {
-	UpdatedAt int64 `json:"updated_at"`
+	UpdatedAt int64  `json:"updated_at"`
+	Source    string `json:"source,omitempty"` // coingecko | binance | coincap
 }

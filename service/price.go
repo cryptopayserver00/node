@@ -11,13 +11,14 @@ import (
 	"node/global/constant"
 	"node/model/node/request"
 	"node/model/node/response"
+	"node/utils/pricefetch"
 	"strings"
 	"time"
 )
 
-// GetCryptoPrice serves cached CoinGecko prices.
+// GetCryptoPrice serves cached market prices (CoinGecko-compatible shape).
 // - format=symbol → deshop CustomCoingeckoPrice
-// - otherwise → CoinGecko id-keyed map; optional ids/currency filter (CPS compatible)
+// - otherwise → CoinGecko id-keyed map; optional ids/currency/source filter (CPS compatible)
 func (n *NService) GetCryptoPrice(ctx context.Context, req request.GetCryptoPrice) (any, error) {
 	if global.NODE_REDIS == nil {
 		return nil, errors.New("redis not available")
@@ -31,36 +32,86 @@ func (n *NService) GetCryptoPrice(ctx context.Context, req request.GetCryptoPric
 	if currency == "" {
 		currency = "usd"
 	}
+	preferred := pricefetch.NormalizeSource(req.Source)
 
 	if format == "symbol" {
 		data, err := global.NODE_REDIS.Get(ctx, constant.CRYPTO_PRICE_SYMBOL).Result()
 		if err != nil {
-			return nil, fmt.Errorf("crypto price cache miss: %w", err)
+			if _, fillErr := n.refreshUSDPriceCache(ctx, ""); fillErr != nil {
+				return nil, fmt.Errorf("crypto price cache miss: %w", err)
+			}
+			data, err = global.NODE_REDIS.Get(ctx, constant.CRYPTO_PRICE_SYMBOL).Result()
+			if err != nil {
+				return nil, fmt.Errorf("crypto price cache miss: %w", err)
+			}
 		}
 		var price response.CustomCoingeckoPrice
 		if err := json.Unmarshal([]byte(data), &price); err != nil {
 			return nil, err
 		}
-		// deshop expects the symbol-keyed object directly as response data
 		return price, nil
 	}
 
-	// Non-USD: live-fetch (short-cache) so CPS invoice currencies still work.
+	// Non-USD: only CoinGecko supports multi-currency (Binance/CoinCap are USD-only).
 	if currency != "usd" {
 		return n.fetchLiveGeckoPrices(ctx, req.Ids, currency)
 	}
 
-	raw, err := global.NODE_REDIS.Get(ctx, constant.CRYPTO_PRICE_RAW).Result()
+	prices, meta, err := n.resolveUSDPrices(ctx, preferred)
 	if err != nil {
-		return nil, fmt.Errorf("crypto price cache miss: %w", err)
-	}
-
-	var generic map[string]any
-	if err := json.Unmarshal([]byte(raw), &generic); err != nil {
 		return nil, err
 	}
-	meta := readPriceMeta(ctx)
-	return filterGeckoAny(generic, req.Ids, currency, meta.UpdatedAt), nil
+	out := filterGeckoAny(priceMapToAny(prices), req.Ids, currency, meta.UpdatedAt)
+	if meta.Source != "" {
+		out["source"] = meta.Source
+	}
+	return out, nil
+}
+
+func (n *NService) resolveUSDPrices(ctx context.Context, preferred string) (map[string]response.CoingeckoPriceCore, response.CryptoPriceMeta, error) {
+	// Preferred source: use per-source short cache, else live-fetch preferring that source.
+	if preferred != "" {
+		cacheKey := constant.CRYPTO_PRICE_RAW + ":" + preferred
+		if cached, err := global.NODE_REDIS.Get(ctx, cacheKey).Result(); err == nil && cached != "" {
+			var prices map[string]response.CoingeckoPriceCore
+			if json.Unmarshal([]byte(cached), &prices) == nil && len(prices) > 0 {
+				return prices, response.CryptoPriceMeta{
+					UpdatedAt: time.Now().UnixMilli(),
+					Source:    preferred,
+				}, nil
+			}
+		}
+
+		prices, source, err := pricefetch.FetchUSDPreferred(ctx, &client, global.NODE_CONFIG.Coingecko.ApiKey, preferred)
+		if err != nil {
+			return nil, response.CryptoPriceMeta{}, err
+		}
+		if b, mErr := json.Marshal(prices); mErr == nil {
+			_ = global.NODE_REDIS.Set(ctx, cacheKey, string(b), 5*time.Minute).Err()
+		}
+		// Also refresh primary cache when preferred fetch succeeds.
+		_ = n.writeUSDPriceCache(ctx, prices, source)
+		return prices, response.CryptoPriceMeta{
+			UpdatedAt: time.Now().UnixMilli(),
+			Source:    source,
+		}, nil
+	}
+
+	// Auto: serve primary redis cache; refill on miss.
+	raw, err := global.NODE_REDIS.Get(ctx, constant.CRYPTO_PRICE_RAW).Result()
+	if err != nil {
+		prices, fillErr := n.refreshUSDPriceCache(ctx, "")
+		if fillErr != nil {
+			return nil, response.CryptoPriceMeta{}, fmt.Errorf("crypto price cache miss: %w", err)
+		}
+		return prices, readPriceMeta(ctx), nil
+	}
+
+	var prices map[string]response.CoingeckoPriceCore
+	if err := json.Unmarshal([]byte(raw), &prices); err != nil {
+		return nil, response.CryptoPriceMeta{}, err
+	}
+	return prices, readPriceMeta(ctx), nil
 }
 
 func readPriceMeta(ctx context.Context) response.CryptoPriceMeta {
@@ -82,7 +133,6 @@ func filterGeckoAny(all map[string]any, ids, currency string, updatedAt int64) m
 			out[id] = v
 			return
 		}
-		// Keep currency fields + last_updated_at (CoinGecko-compatible)
 		picked := make(map[string]any)
 		for k, val := range m {
 			lk := strings.ToLower(k)
@@ -111,6 +161,9 @@ func filterGeckoAny(all map[string]any, ids, currency string, updatedAt int64) m
 			selectID(id, v)
 		}
 	}
+	if updatedAt > 0 {
+		out["updated_at"] = updatedAt
+	}
 	return out
 }
 
@@ -130,7 +183,61 @@ func splitCSV(s string) []string {
 	return out
 }
 
+func priceMapToAny(prices map[string]response.CoingeckoPriceCore) map[string]any {
+	out := make(map[string]any, len(prices))
+	for id, core := range prices {
+		out[id] = map[string]any{
+			"usd":             core.USD,
+			"usd_market_cap":  core.USDMarketCap,
+			"usd_24h_vol":     core.USD24hVol,
+			"usd_24h_change":  core.USD24hChange,
+			"last_updated_at": core.LastUpdatedAt,
+		}
+	}
+	return out
+}
+
+func (n *NService) refreshUSDPriceCache(ctx context.Context, preferred string) (map[string]response.CoingeckoPriceCore, error) {
+	prices, source, err := pricefetch.FetchUSDPreferred(ctx, &client, global.NODE_CONFIG.Coingecko.ApiKey, preferred)
+	if err != nil {
+		return nil, err
+	}
+	if err := n.writeUSDPriceCache(ctx, prices, source); err != nil {
+		return nil, err
+	}
+	return prices, nil
+}
+
+func (n *NService) writeUSDPriceCache(ctx context.Context, prices map[string]response.CoingeckoPriceCore, source string) error {
+	rawByte, err := json.Marshal(prices)
+	if err != nil {
+		return err
+	}
+	custom, err := pricefetch.ToSymbolPrice(prices)
+	if err != nil {
+		return err
+	}
+	symbolByte, err := json.Marshal(custom)
+	if err != nil {
+		return err
+	}
+	metaByte, err := json.Marshal(response.CryptoPriceMeta{
+		UpdatedAt: time.Now().UnixMilli(),
+		Source:    source,
+	})
+	if err != nil {
+		return err
+	}
+	pipe := global.NODE_REDIS.Pipeline()
+	pipe.Set(ctx, constant.CRYPTO_PRICE_RAW, string(rawByte), time.Hour)
+	pipe.Set(ctx, constant.CRYPTO_PRICE_SYMBOL, string(symbolByte), time.Hour)
+	pipe.Set(ctx, constant.CRYPTO_PRICE_META, string(metaByte), time.Hour)
+	_, err = pipe.Exec(ctx)
+	return err
+}
+
 // fetchLiveGeckoPrices pulls CoinGecko on demand for non-USD vs currencies.
+// Backup sources only provide USD; non-USD still requires CoinGecko.
 func (n *NService) fetchLiveGeckoPrices(ctx context.Context, ids, currency string) (map[string]any, error) {
 	idList := splitCSV(ids)
 	if len(idList) == 0 {
@@ -145,16 +252,9 @@ func (n *NService) fetchLiveGeckoPrices(ctx context.Context, ids, currency strin
 		}
 	}
 
-	keys := strings.Split(global.NODE_CONFIG.Coingecko.ApiKey, ",")
-	var apiKeys []string
-	for _, k := range keys {
-		k = strings.TrimSpace(k)
-		if k != "" {
-			apiKeys = append(apiKeys, k)
-		}
-	}
-	if len(apiKeys) == 0 {
-		return nil, errors.New("coingecko api-key is empty")
+	keys := splitCSV(global.NODE_CONFIG.Coingecko.ApiKey)
+	if len(keys) == 0 {
+		return nil, errors.New("coingecko api-key is empty (required for non-USD)")
 	}
 
 	query := url.Values{}
@@ -164,9 +264,10 @@ func (n *NService) fetchLiveGeckoPrices(ctx context.Context, ids, currency strin
 	query.Set("include_24hr_vol", "true")
 	query.Set("include_24hr_change", "true")
 	query.Set("include_last_updated_at", "true")
-	query.Set("x_cg_demo_api_key", apiKeys[rand.IntN(len(apiKeys))])
+	query.Set("x_cg_demo_api_key", keys[rand.IntN(len(keys))])
 
 	client.URL = constant.CoingeckoGetPrice + "?" + query.Encode()
+	client.Headers = nil
 	var dest map[string]any
 	if err := client.HTTPGet(ctx, &dest); err != nil {
 		return nil, err
