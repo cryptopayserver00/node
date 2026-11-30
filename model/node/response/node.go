@@ -47,3 +47,15 @@ type FreeCoinResponse struct {
 	ChainId uint   `json:"chain_id"`
 	Hash    string `json:"hash"`
 }
+
+// TransferByHash is one transfer leg of a tx, aligned with deshop BlockchainResponse
+// for TransactionPasteTxId matching.
+type TransferByHash struct {
+	Hash           string `json:"hash"`
+	FromAddress    string `json:"from_address"`
+	ToAddress      string `json:"to_address"`
+	Token          string `json:"token"`
+	ChainId        uint   `json:"chain_id"`
+	Amount         string `json:"amount"`
+	BlockTimestamp int    `json:"block_timestamp"`
+}

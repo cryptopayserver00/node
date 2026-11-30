@@ -110,3 +110,28 @@ func (n *NodeApi) GetTransactionsByChainAndAddress(c *gin.Context) {
 
 	c.JSON(http.StatusOK, res)
 }
+
+func (n *NodeApi) GetTransactionByHash(c *gin.Context) {
+	ctx := c.Request.Context()
+
+	var res common.Response
+	var req request.TransactionByChainAndHash
+
+	err := c.ShouldBind(&req)
+	if err != nil {
+		global.NODE_LOG.Error(err.Error())
+		res = common.FailWithMessage(err.Error())
+		c.JSON(http.StatusOK, res)
+		return
+	}
+
+	result, err := service.NodeService.GetTransactionByHash(ctx, req)
+	if err != nil {
+		res = common.FailWithMessage(err.Error())
+		c.JSON(http.StatusOK, res)
+		return
+	}
+
+	res = common.OKWithData(result)
+	c.JSON(http.StatusOK, res)
+}

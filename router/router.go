@@ -22,6 +22,7 @@ func (mRouter *MainRouter) InitRouter(Router *gin.RouterGroup) {
 		protected.POST("storeWalletAddress", apiHandler.StoreWalletAddress)
 		protected.POST("bulkStoreUserWallet", apiHandler.BulkStoreUserWallet)
 		protected.GET("getTransactionsByChainAndAddress", apiHandler.GetTransactionsByChainAndAddress)
+		protected.GET("getTransactionByHash", apiHandler.GetTransactionByHash)
 		protected.GET("coinFree", apiHandler.GetFreeCoin)
 		protected.GET("cryptoPrice", apiHandler.GetCryptoPrice)
 		protected.GET("listAssets", apiHandler.ListAssets)
