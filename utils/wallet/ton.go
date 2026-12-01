@@ -391,8 +391,9 @@ func (s *tonSession) tonJettonMessage(chainId uint, coin, toAddress, sendVal str
 	if err != nil {
 		return nil, nil, err
 	}
-	// 多余的 TON 退回发送方钱包；不要求收款方收到通知（forward amount = 0）。
-	payload, err := jetton.BuildTransferPayload(to, s.w.WalletAddress(), amount, tlb.ZeroCoins, nil, nil)
+	// forward 1 nanoton so recipient gets jetton transfer_notification (needed for sweep/deposit detection).
+	forwardAmount := tlb.FromNanoTON(big.NewInt(1))
+	payload, err := jetton.BuildTransferPayload(to, s.w.WalletAddress(), amount, forwardAmount, nil, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("build jetton payload: %w", err)
 	}

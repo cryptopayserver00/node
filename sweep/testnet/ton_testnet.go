@@ -53,7 +53,7 @@ func SweepTonTestnetBlockchain(ctx context.Context) {
 }
 
 func initTonTestnet(ctx context.Context) {
-	core.SetupLatestBlockHeight(ctx, tonTestnetClient, constant.TON_TESTNET)
+	core.SetupTonLatestBlockHeight(ctx, tonTestnetClient, constant.TON_TESTNET)
 
 	setup.SetupCacheBlockHeight(ctx, constant.TON_TESTNET)
 

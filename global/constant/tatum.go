@@ -27,6 +27,11 @@ var (
 	TatumGetLitecoinBroadcast           = TatumAPI + "/litecoin/broadcast"
 	TatumGetLitecoinTransactions        = TatumAPI + "/litecoin/transaction/address/"
 	TatumGetLitecoinUtxo                = TatumAPI + "/data/utxos"
+
+	// Bitcoin Cash (Tatum v3 path segment is "bcash")
+	TatumGetBitcoinCashInfo                = TatumAPI + "/bcash/info"
+	TatumGetBitcoinCashBlockByHashOrHeight = TatumAPI + "/bcash/block/"
+	TatumGetBitcoinCashTxByHash            = TatumAPI + "/bcash/transaction/"
 )
 
 var TatumSupportChain = []uint{
@@ -39,6 +44,7 @@ var TatumSupportChain = []uint{
 	BSC_MAINNET,
 	BSC_TESTNET,
 	TRON_MAINNET,
+	BCH_MAINNET,
 }
 
 func IsNetworkSupportTatum(network uint) bool {
@@ -61,7 +67,7 @@ func GetTatumRandomKeyByNetwork(network uint) string {
 
 func GetAllTatumAPIKeyByNetwork(network uint) []string {
 	switch network {
-	case BTC_MAINNET, ETH_MAINNET, LTC_MAINNET, BSC_MAINNET, TRON_MAINNET:
+	case BTC_MAINNET, ETH_MAINNET, LTC_MAINNET, BSC_MAINNET, TRON_MAINNET, BCH_MAINNET:
 		return strings.Split(global.NODE_CONFIG.Key.TatumMainnetKey, ",")
 	case BTC_TESTNET, ETH_SEPOLIA, LTC_TESTNET, BSC_TESTNET:
 		return strings.Split(global.NODE_CONFIG.Key.TatumTestnetKey, ",")

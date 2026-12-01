@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"encoding/hex"
 	"fmt"
 	"node/global"
 	"node/global/constant"
@@ -9,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/xssnick/tonutils-go/address"
 )
 
 // ---------------------------------------------------------------------
@@ -23,6 +26,21 @@ var (
 	// contractIndex: chainId -> 归一化后的地址(或 nativeCoinKey) -> Coin
 	contractIndex map[uint]map[string]model.Coin
 )
+
+func tonCanonicalContractKey(contractAddress string) string {
+	addr := strings.TrimSpace(contractAddress)
+	if addr == "" {
+		return ""
+	}
+	a, err := address.ParseAddr(addr)
+	if err != nil {
+		a, err = address.ParseRawAddr(addr)
+	}
+	if err != nil {
+		return strings.ToLower(addr)
+	}
+	return fmt.Sprintf("%d:%s", a.Workchain(), strings.ToLower(hex.EncodeToString(a.Data())))
+}
 
 // normalizeContractKey 按链类型把地址转换成统一的比较 key。
 // 新增一条链时，如果这里没有对应分支，会走 default 并打日志，方便及时发现遗漏，
@@ -59,13 +77,23 @@ func normalizeContractKey(chainId uint, contractAddress string, isMainCoin bool)
 		}
 		return "", false
 	case constant.TON_MAINNET, constant.TON_TESTNET:
-		return contractAddress, true
+		// Native TON uses empty contract key; jetton masters canonicalize EQ/UQ/0:hex.
+		if isMainCoin && strings.TrimSpace(contractAddress) == "" {
+			return "", true
+		}
+		return tonCanonicalContractKey(contractAddress), true
 
 	default:
 		// 出现这个日志，说明某条链已经加进了 JoinSweep，但这里还没配对应的地址归一化规则。
 		global.NODE_LOG.Error(fmt.Sprintf("chain %d is not handled in normalizeContractKey, GetContractInfo will always miss for it", chainId))
 		return "", false
 	}
+}
+
+// RebuildContractIndex rebuilds the in-memory contract index from model.ChainList.
+// Safe to call after loading/reloading ChainList.json (Once-guarded init may have run empty in tests).
+func RebuildContractIndex() {
+	buildContractIndex()
 }
 
 func buildContractIndex() {

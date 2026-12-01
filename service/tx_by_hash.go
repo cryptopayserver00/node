@@ -27,8 +27,10 @@ import (
 
 func (n *NService) ownTxsAsTransfers(ctx context.Context, chainId uint, hash string) ([]response.TransferByHash, error) {
 	var rows []model.OwnTransaction
+	// Only reuse confirmed indexed rows — detected/reorged must not settle payments.
 	err := global.NODE_DB.WithContext(ctx).
-		Where("chain_id = ? AND hash = ? AND status = ?", chainId, hash, 1).
+		Where("chain_id = ? AND hash = ? AND status = ? AND tx_status = ?",
+			chainId, hash, 1, model.TxStatusConfirmed).
 		Find(&rows).Error
 	if err != nil {
 		return nil, err
@@ -71,13 +73,8 @@ func (n *NService) GetTransactionByHash(ctx context.Context, req request.Transac
 	switch req.ChainId {
 	case constant.ETH_MAINNET, constant.BSC_MAINNET, constant.ARBITRUM_ONE, constant.ARBITRUM_NOVA,
 		constant.OP_MAINNET, constant.POL_MAINNET, constant.AVAX_MAINNET, constant.BASE_MAINNET:
-		var tx response.TransferByHash
-		if tx, err = n.decodeEvmTxByHash(ctx, req.ChainId, req.Hash); err == nil {
-			txs = append(txs, tx)
-		}
-	case constant.BTC_MAINNET:
-		txs, err = n.decodeUtxoTxByHashMempool(ctx, req.ChainId, req.Hash)
-	case constant.LTC_MAINNET:
+		txs, err = n.decodeEvmTxByHash(ctx, req.ChainId, req.Hash)
+	case constant.BTC_MAINNET, constant.LTC_MAINNET, constant.BCH_MAINNET:
 		txs, err = n.decodeUtxoTxByHashMempool(ctx, req.ChainId, req.Hash)
 	case constant.TRON_MAINNET:
 		var tx response.TransferByHash
@@ -86,15 +83,13 @@ func (n *NService) GetTransactionByHash(ctx context.Context, req request.Transac
 		}
 	case constant.SOL_MAINNET:
 		txs, err = n.decodeSolanaTxByHash(ctx, req.ChainId, req.Hash)
-	case constant.TON_MAINNET:
-		return txs, errors.New("not support")
+	case constant.TON_MAINNET, constant.TON_TESTNET:
+		txs, err = n.decodeTonTxByHash(ctx, req.ChainId, req.Hash)
 	case constant.XRP_MAINNET:
 		var tx response.TransferByHash
 		if tx, err = n.decodeXrpTxByHash(ctx, req.ChainId, req.Hash); err == nil {
 			txs = append(txs, tx)
 		}
-	case constant.BCH_MAINNET:
-		txs, err = n.decodeUtxoTxByHashMempool(ctx, req.ChainId, req.Hash)
 	default:
 		return txs, errors.New("not support")
 	}
@@ -104,17 +99,17 @@ func (n *NService) GetTransactionByHash(ctx context.Context, req request.Transac
 		return txs, err
 	}
 	if len(txs) == 0 {
-		return nil, errors.New("not support")
+		return nil, errors.New("transaction not found on chain")
 	}
 	return txs, nil
 }
 
-func (n *NService) decodeEvmTxByHash(ctx context.Context, chainId uint, txid string) (response.TransferByHash, error) {
-	var tx response.TransferByHash
+func (n *NService) decodeEvmTxByHash(ctx context.Context, chainId uint, txid string) ([]response.TransferByHash, error) {
+	var txs []response.TransferByHash
 
 	rpcURL := constant.GetRPCUrlByChainId(chainId)
 	if rpcURL == "" {
-		return tx, errors.New("not support")
+		return txs, errors.New("not support")
 	}
 
 	var rpcDetail response.RPCTransactionDetail
@@ -127,76 +122,127 @@ func (n *NService) decodeEvmTxByHash(ctx context.Context, chainId uint, txid str
 	client.URL = rpcURL
 	client.Headers = nil
 	if err := client.HTTPPost(ctx, jsonRpcRequest, &rpcDetail); err != nil {
-		return tx, err
+		return txs, err
 	}
-	if rpcDetail.Result.BlockNumber == "" {
-		return tx, errors.New("not support")
+	if rpcDetail.Result.Hash == "" || rpcDetail.Result.BlockNumber == "" {
+		return txs, errors.New("transaction not found on chain")
+	}
+
+	// Receipt is required: reverted txs must never settle payments.
+	var rpcReceipt response.RPCReceiptTransactionDetail
+	jsonRpcRequest.Method = "eth_getTransactionReceipt"
+	jsonRpcRequest.Params = []any{txid}
+	if err := client.HTTPPost(ctx, jsonRpcRequest, &rpcReceipt); err != nil {
+		return txs, err
+	}
+	if rpcReceipt.Result.Status == "" {
+		return txs, errors.New("transaction not found on chain")
+	}
+	if rpcReceipt.Result.Status == "0x0" {
+		return txs, errors.New("transaction failed on-chain")
 	}
 
 	var rpcBlockInfo response.RPCBlockInfo
 	jsonRpcRequest.Method = "eth_getBlockByNumber"
 	jsonRpcRequest.Params = []any{rpcDetail.Result.BlockNumber, false}
 	if err := client.HTTPPost(ctx, jsonRpcRequest, &rpcBlockInfo); err != nil {
-		return tx, err
+		return txs, err
 	}
 	if rpcBlockInfo.Result.Timestamp == "" {
-		return tx, errors.New("not support")
+		return txs, errors.New("not support")
 	}
 
 	blockTimeStamp, err := utils.HexStringToUint64(rpcBlockInfo.Result.Timestamp)
 	if err != nil {
-		return tx, err
+		return txs, err
 	}
+	blockTsMs := int(blockTimeStamp) * 1000
+	txHash := rpcDetail.Result.Hash
 
-	tx.Hash = rpcDetail.Result.Hash
-	tx.ChainId = chainId
-	tx.BlockTimestamp = int(blockTimeStamp) * 1000
-
-	var (
-		isSupportContract bool
-		contractName      string
-		decimals          int
-	)
-	if rpcDetail.Result.Input == "0x" {
-		isSupportContract, contractName, _, decimals = sweepUtils.GetContractInfo(chainId, constant.ETH_NATIVE_PLACEHOLDER_ADDRESS)
-	} else {
-		isSupportContract, contractName, _, decimals = sweepUtils.GetContractInfo(chainId, rpcDetail.Result.To)
-	}
-	if !isSupportContract {
-		return tx, errors.New("can not find the contract: " + rpcDetail.Result.To)
-	}
-	if decimals == 0 {
-		return tx, errors.New("decimals can not be 0")
-	}
-
-	tx.FromAddress = rpcDetail.Result.From
-	if rpcDetail.Result.Input == "0x" {
-		tx.ToAddress = rpcDetail.Result.To
+	// Native transfer.
+	if rpcDetail.Result.Input == "0x" || rpcDetail.Result.Input == "" {
+		isSupportContract, contractName, _, decimals := sweepUtils.GetContractInfo(chainId, constant.ETH_NATIVE_PLACEHOLDER_ADDRESS)
+		if !isSupportContract {
+			return txs, errors.New("can not find the contract")
+		}
+		if decimals == 0 {
+			return txs, errors.New("decimals can not be 0")
+		}
 		value, err := utils.HexStringToBigInt(rpcDetail.Result.Value)
 		if err != nil {
-			return tx, err
+			return txs, err
 		}
-		tx.Amount = utils.CalculateBalance(value, decimals)
-		tx.Token = contractName
-		return tx, nil
+		if value.Sign() <= 0 {
+			return txs, errors.New("transaction not found on chain")
+		}
+		txs = append(txs, response.TransferByHash{
+			Hash:           txHash,
+			FromAddress:    rpcDetail.Result.From,
+			ToAddress:      rpcDetail.Result.To,
+			Token:          contractName,
+			ChainId:        chainId,
+			Amount:         utils.CalculateBalance(value, decimals),
+			BlockTimestamp: blockTsMs,
+		})
+		return txs, nil
 	}
 
+	// ERC20: prefer Transfer logs from the successful receipt (covers transfer / transferFrom / some routers).
+	seen := make(map[string]struct{})
+	for _, log := range rpcReceipt.Result.Logs {
+		fromAddr, toAddr, contractName, decimals, amount, logErr := erc20.DecodeERC20TransactionReceiptLog(chainId, log)
+		if logErr != nil || amount == nil || amount.Sign() <= 0 || decimals == 0 || contractName == "" {
+			continue
+		}
+		key := strings.ToLower(fromAddr) + "|" + strings.ToLower(toAddr) + "|" + contractName + "|" + amount.String()
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		txs = append(txs, response.TransferByHash{
+			Hash:           txHash,
+			FromAddress:    fromAddr,
+			ToAddress:      toAddr,
+			Token:          contractName,
+			ChainId:        chainId,
+			Amount:         utils.CalculateBalance(amount, decimals),
+			BlockTimestamp: blockTsMs,
+		})
+	}
+	if len(txs) > 0 {
+		return txs, nil
+	}
+
+	// Fallback: decode classic ERC20 calldata when logs are empty / unsupported.
+	isSupportContract, contractName, _, decimals := sweepUtils.GetContractInfo(chainId, rpcDetail.Result.To)
+	if !isSupportContract {
+		return txs, errors.New("can not find the contract: " + rpcDetail.Result.To)
+	}
+	if decimals == 0 {
+		return txs, errors.New("decimals can not be 0")
+	}
 	methodName, decodeFromAddress, decodeToAddress, transactionValue, err := erc20.DecodeERC20TransactionInputData(chainId, rpcDetail.Result.Hash, rpcDetail.Result.Input)
 	if err != nil {
-		return tx, err
+		return txs, err
 	}
+	fromAddr := rpcDetail.Result.From
 	if methodName == erc20.TransferFrom {
-		tx.FromAddress = decodeFromAddress
+		fromAddr = decodeFromAddress
 	}
-	tx.ToAddress = decodeToAddress
-	tx.Token = contractName
-	tx.Amount = utils.CalculateBalance(transactionValue, decimals)
-	return tx, nil
+	txs = append(txs, response.TransferByHash{
+		Hash:           txHash,
+		FromAddress:    fromAddr,
+		ToAddress:      decodeToAddress,
+		Token:          contractName,
+		ChainId:        chainId,
+		Amount:         utils.CalculateBalance(transactionValue, decimals),
+		BlockTimestamp: blockTsMs,
+	})
+	return txs, nil
 }
 
 func (n *NService) decodeUtxoTxByHashMempool(ctx context.Context, chainId uint, txid string) ([]response.TransferByHash, error) {
 	var txs []response.TransferByHash
-	var tx response.TransferByHash
 
 	mempoolTxURL := constant.MempoolGetTransctionByNetwork(chainId)
 	if mempoolTxURL == "" {
@@ -212,30 +258,40 @@ func (n *NService) decodeUtxoTxByHashMempool(ctx context.Context, chainId uint, 
 	if len(utxoTx.Vin) == 0 || len(utxoTx.Vout) == 0 {
 		return txs, errors.New("not support")
 	}
+	if !utxoTx.Status.Confirmed || utxoTx.Status.BlockTime <= 0 {
+		return txs, errors.New("transaction not found on chain")
+	}
 
 	_, contractName, _, decimals := sweepUtils.GetContractInfo(chainId, "")
 	if decimals == 0 {
 		return txs, errors.New("not support")
 	}
 
-	tx.Hash = utxoTx.TxId
-	tx.ChainId = chainId
-	tx.BlockTimestamp = utxoTx.Status.BlockTime * 1000
-	tx.Token = contractName
-
+	fromAddress := ""
 	for _, input := range utxoTx.Vin {
-		if input.Prevout.Scriptpubkey_address == "" {
+		if input.Prevout.Scriptpubkey_address != "" {
+			fromAddress = input.Prevout.Scriptpubkey_address
+			break
+		}
+	}
+
+	// One leg per destination output (no vin×vout cartesian product).
+	for _, output := range utxoTx.Vout {
+		if output.Scriptpubkey_address == "" {
 			continue
 		}
-		tx.FromAddress = input.Prevout.Scriptpubkey_address
-		for _, output := range utxoTx.Vout {
-			if strings.EqualFold(output.Scriptpubkey_address, tx.FromAddress) {
-				continue
-			}
-			tx.Amount = utils.CalculateBalance(big.NewInt(int64(output.Value)), decimals)
-			tx.ToAddress = output.Scriptpubkey_address
-			txs = append(txs, tx)
+		if fromAddress != "" && strings.EqualFold(output.Scriptpubkey_address, fromAddress) {
+			continue // change back to sender
 		}
+		txs = append(txs, response.TransferByHash{
+			Hash:           utxoTx.TxId,
+			FromAddress:    fromAddress,
+			ToAddress:      output.Scriptpubkey_address,
+			Token:          contractName,
+			ChainId:        chainId,
+			Amount:         utils.CalculateBalance(big.NewInt(int64(output.Value)), decimals),
+			BlockTimestamp: utxoTx.Status.BlockTime * 1000,
+		})
 	}
 	return txs, nil
 }

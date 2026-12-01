@@ -8,12 +8,11 @@ import (
 	"node/sweep/core/plugin"
 	"node/sweep/setup"
 	"node/utils"
-	"node/utils/redisq"
 	NODE_Client "node/utils/http"
+	"node/utils/redisq"
 	"strconv"
 	"sync"
 	"time"
-
 )
 
 func SetupBchLatestBlockHeight(ctx context.Context, client NODE_Client.Client, chainId uint) {
@@ -24,7 +23,7 @@ func SetupBchLatestBlockHeight(ctx context.Context, client NODE_Client.Client, c
 	} else {
 		switch global.NODE_CONFIG.BlockchainPlugin.BitcoinCash {
 		case Tatum:
-			// blockHeight = plugin.GetBchBlockHeightByTatum(ctx, client, chainId)
+			blockHeight = plugin.GetBchBlockHeightByTatum(ctx, client, chainId)
 		case Mempool:
 			blockHeight = plugin.GetBchBlockHeightByMempool(ctx, client, chainId)
 		}
@@ -82,8 +81,8 @@ func SweepBchBlockchainTransaction(
 				err = plugin.HandleBchBlockTransactionsByElectrum(ctx, chainId, publicKey, height, constantPendingTransaction)
 			} else {
 				switch global.NODE_CONFIG.BlockchainPlugin.BitcoinCash {
-				// case Tatum:
-				// 	err = plugin.HandleBchBlockTransactionsByTatum(ctx, client, chainId, publicKey, height, constantPendingTransaction)
+				case Tatum:
+					err = plugin.HandleBchBlockTransactionsByTatum(ctx, client, chainId, publicKey, height, constantPendingTransaction)
 				case Mempool:
 					err = plugin.HandleBchBlockTransactionsByMempool(ctx, client, chainId, publicKey, height, constantPendingTransaction)
 				default:
@@ -129,8 +128,8 @@ func SweepBchBlockchainTransactionDetails(
 		err = plugin.HandleBchTransactionDetailsByElectrum(ctx, chainId, publicKey, txHash)
 	} else {
 		switch global.NODE_CONFIG.BlockchainPlugin.BitcoinCash {
-		// case Tatum:
-		// 	err = plugin.HandleBchTransactionDetailsByTatum(ctx, client, chainId, publicKey, constantPendingTransaction, txHash)
+		case Tatum:
+			err = plugin.HandleBchTransactionDetailsByTatum(ctx, client, chainId, publicKey, constantPendingTransaction, txHash)
 		case Mempool:
 			err = plugin.HandleBchTransactionDetailsByMempool(ctx, client, chainId, publicKey, constantPendingTransaction, txHash)
 		default:
@@ -201,8 +200,8 @@ func SweepBchBlockchainPendingBlock(
 		err = plugin.HandleBchPendingBlockByElectrum(ctx, chainId, publicKey, constantPendingTransaction, blockHeightInt)
 	} else {
 		switch global.NODE_CONFIG.BlockchainPlugin.BitcoinCash {
-		// case Tatum:
-		// 	err = plugin.HandleBchPendingBlockByTatum(ctx, client, chainId, publicKey, constantPendingBlock, constantPendingTransaction, blockHeight, blockHeightInt)
+		case Tatum:
+			err = plugin.HandleBchPendingBlockByTatum(ctx, client, chainId, publicKey, constantPendingBlock, constantPendingTransaction, blockHeight, blockHeightInt)
 		case Mempool:
 			err = plugin.HandleBchPendingBlockByMempool(ctx, client, chainId, publicKey, constantPendingBlock, constantPendingTransaction, blockHeight, blockHeightInt)
 		default:

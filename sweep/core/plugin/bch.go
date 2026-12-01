@@ -9,6 +9,7 @@ import (
 	"node/global/constant"
 	"node/model/node/request"
 	"node/model/node/response/mempool"
+	"node/model/node/response/tatum"
 	sweepUtils "node/sweep/utils"
 	"node/utils"
 	NODE_Client "node/utils/http"
@@ -17,6 +18,185 @@ import (
 	"strings"
 	"time"
 )
+
+func GetBchBlockHeightByTatum(ctx context.Context, client NODE_Client.Client, chainId uint) int64 {
+	client.URL = constant.TatumGetBitcoinCashInfo
+	client.Headers = map[string]string{
+		"x-api-key": constant.GetTatumRandomKeyByNetwork(chainId),
+	}
+
+	var info tatum.TatumGetBitcoinInfo
+	if err := client.HTTPGet(ctx, &info); err != nil {
+		global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), err.Error()))
+		return 0
+	}
+	return int64(info.Blocks)
+}
+
+func HandleBchBlockTransactionsByTatum(
+	ctx context.Context,
+	client NODE_Client.Client,
+	chainId uint,
+	publicKey *[]string,
+	sweepBlockHeight int64,
+	constantPendingTransaction string,
+) error {
+	client.URL = constant.TatumGetBitcoinCashBlockByHashOrHeight + fmt.Sprint(sweepBlockHeight)
+	client.Headers = map[string]string{
+		"x-api-key": constant.GetTatumRandomKeyByNetwork(chainId),
+	}
+
+	var block tatum.TatumGetBitcoinBlock
+	if err := client.HTTPGet(ctx, &block); err != nil {
+		global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), err.Error()))
+		time.Sleep(2 * time.Second)
+		return err
+	}
+
+	if sweepBlockHeight != int64(block.Height) {
+		global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), fmt.Sprintf("Not the same height of block: %d - %d", sweepBlockHeight, int64(block.Height))))
+		time.Sleep(2 * time.Second)
+		return errors.New("not the same height of block")
+	}
+
+	for _, transaction := range block.Txs {
+		if len(transaction.Inputs) == 0 || len(transaction.Outputs) == 0 {
+			continue
+		}
+		for i := 0; i < len(*publicKey); i++ {
+			isMonitorTx := false
+			for _, input := range transaction.Inputs {
+				if bchAddrEqual((*publicKey)[i], input.Coin.Address) {
+					isMonitorTx = true
+					break
+				}
+			}
+			if !isMonitorTx {
+				for _, output := range transaction.Outputs {
+					if bchAddrEqual((*publicKey)[i], output.Address) {
+						isMonitorTx = true
+						break
+					}
+				}
+			}
+			if isMonitorTx {
+				if _, err := redisq.EnqueueUnique(ctx, constantPendingTransaction, transaction.Hash); err != nil {
+					global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), err.Error()))
+					time.Sleep(2 * time.Second)
+					return err
+				}
+				break
+			}
+		}
+	}
+	return nil
+}
+
+func HandleBchTransactionDetailsByTatum(
+	ctx context.Context,
+	client NODE_Client.Client,
+	chainId uint,
+	publicKey *[]string,
+	constantPendingTransaction string,
+	txHash string,
+) error {
+	global.NODE_LOG.Info(fmt.Sprintf("%s -> handle tatum detail: %s", constant.GetChainName(chainId), txHash))
+
+	client.URL = constant.TatumGetBitcoinCashTxByHash + txHash
+	client.Headers = map[string]string{
+		"x-api-key": constant.GetTatumRandomKeyByNetwork(chainId),
+	}
+
+	var tx tatum.TatumBitcoinTx
+	if err := client.HTTPGet(ctx, &tx); err != nil {
+		global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), err.Error()))
+		time.Sleep(2 * time.Second)
+		return err
+	}
+
+	var notifyRequest request.NotificationRequest
+	notifyRequest.Hash = tx.Hash
+	notifyRequest.Chain = chainId
+	notifyRequest.BlockTimestamp = tx.Time * 1000
+	notifyRequest.BlockNumber = int64(tx.BlockNumber)
+
+	if len(tx.Inputs) == 0 || len(tx.Outputs) == 0 {
+		return errors.New("not support")
+	}
+
+	_, contractName, _, decimals := sweepUtils.GetContractInfo(chainId, "")
+	if decimals == 0 {
+		return errors.New("not support")
+	}
+
+	isProcess := false
+	for _, input := range tx.Inputs {
+		if input.Coin.Address == "" {
+			continue
+		}
+		notifyRequest.FromAddress = input.Coin.Address
+		notifyRequest.Token = contractName
+		for outIdx, output := range tx.Outputs {
+			if bchAddrEqual(output.Address, notifyRequest.FromAddress) {
+				continue
+			}
+			notifyRequest.Amount = utils.CalculateBalance(big.NewInt(int64(output.Value)), decimals)
+			notifyRequest.SetTransferIndex(outIdx)
+			for _, v := range *publicKey {
+				notifyRequest.Address = v
+				notifyRequest.ToAddress = output.Address
+				if bchAddrEqual(notifyRequest.FromAddress, v) {
+					notifyRequest.TransactType = "send"
+					if err := notification.NotificationRequest(ctx, notifyRequest); err != nil {
+						global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), err.Error()))
+						return err
+					}
+					isProcess = true
+				}
+				if bchAddrEqual(output.Address, v) {
+					notifyRequest.TransactType = "receive"
+					if err := notification.NotificationRequest(ctx, notifyRequest); err != nil {
+						global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), err.Error()))
+						return err
+					}
+					isProcess = true
+				}
+			}
+		}
+	}
+
+	if !isProcess {
+		return fmt.Errorf("no monitored address matched for tx: %s", notifyRequest.Hash)
+	}
+	return nil
+}
+
+func HandleBchPendingBlockByTatum(
+	ctx context.Context,
+	client NODE_Client.Client,
+	chainId uint,
+	publicKey *[]string,
+	constantPendingBlock, constantPendingTransaction string,
+	blockHeight string,
+	blockHeightInt int64,
+) error {
+	_ = constantPendingBlock
+	_ = blockHeight
+	return HandleBchBlockTransactionsByTatum(ctx, client, chainId, publicKey, blockHeightInt, constantPendingTransaction)
+}
+
+// bchAddrEqual compares CashAddr with/without bitcoincash:/bchtest: prefix.
+func bchAddrEqual(a, b string) bool {
+	return strings.EqualFold(bchStripPrefix(a), bchStripPrefix(b))
+}
+
+func bchStripPrefix(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if i := strings.Index(addr, ":"); i >= 0 {
+		return addr[i+1:]
+	}
+	return addr
+}
 
 func GetBchBlockHeightByMempool(ctx context.Context, client NODE_Client.Client, chainId uint) int64 {
 	var err error
@@ -92,7 +272,7 @@ func HandleBchBlockTransactionsByMempool(
 
 					if len(transaction.Vin) > 0 {
 						for _, input := range transaction.Vin {
-							if strings.EqualFold((*publicKey)[i], input.Prevout.Scriptpubkey_address) {
+							if bchAddrEqual((*publicKey)[i], input.Prevout.Scriptpubkey_address) {
 								isMonitorTx = true
 								break
 							}
@@ -101,7 +281,7 @@ func HandleBchBlockTransactionsByMempool(
 
 					if len(transaction.Vout) > 0 {
 						for _, output := range transaction.Vout {
-							if strings.EqualFold((*publicKey)[i], output.Scriptpubkey_address) {
+							if bchAddrEqual((*publicKey)[i], output.Scriptpubkey_address) {
 								isMonitorTx = true
 								break
 							}
@@ -174,7 +354,7 @@ func HandleBchTransactionDetailsByMempool(
 			notifyRequest.Token = contractName
 
 			for outIdx, output := range bitcoincashTxResponse.Vout {
-				if strings.EqualFold(output.Scriptpubkey_address, notifyRequest.FromAddress) {
+				if bchAddrEqual(output.Scriptpubkey_address, notifyRequest.FromAddress) {
 					continue
 				}
 
@@ -184,7 +364,7 @@ func HandleBchTransactionDetailsByMempool(
 					notifyRequest.Address = v
 					notifyRequest.ToAddress = output.Scriptpubkey_address
 
-					if strings.EqualFold(notifyRequest.FromAddress, v) {
+					if bchAddrEqual(notifyRequest.FromAddress, v) {
 						notifyRequest.TransactType = "send"
 
 						err = notification.NotificationRequest(ctx, notifyRequest)
@@ -195,7 +375,7 @@ func HandleBchTransactionDetailsByMempool(
 						isProcess = true
 					}
 
-					if strings.EqualFold(output.Scriptpubkey_address, v) {
+					if bchAddrEqual(output.Scriptpubkey_address, v) {
 						notifyRequest.TransactType = "receive"
 
 						err = notification.NotificationRequest(ctx, notifyRequest)
@@ -279,7 +459,7 @@ func HandleBchPendingBlockByMempool(
 
 					if len(transaction.Vin) > 0 {
 						for _, input := range transaction.Vin {
-							if strings.EqualFold((*publicKey)[i], input.Prevout.Scriptpubkey_address) {
+							if bchAddrEqual((*publicKey)[i], input.Prevout.Scriptpubkey_address) {
 								isMonitorTx = true
 								break
 							}
@@ -288,7 +468,7 @@ func HandleBchPendingBlockByMempool(
 
 					if len(transaction.Vout) > 0 {
 						for _, output := range transaction.Vout {
-							if strings.EqualFold((*publicKey)[i], output.Scriptpubkey_address) {
+							if bchAddrEqual((*publicKey)[i], output.Scriptpubkey_address) {
 								isMonitorTx = true
 								break
 							}

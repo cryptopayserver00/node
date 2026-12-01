@@ -205,6 +205,18 @@ func GetTonCenterAPIBase(chainId uint) string {
 	}
 }
 
+// GetTonCenterAPIV3Base returns the indexed TonCenter v3 base (supports lookup by tx hash).
+func GetTonCenterAPIV3Base(chainId uint) string {
+	switch chainId {
+	case TON_MAINNET:
+		return "https://toncenter.com/api/v3"
+	case TON_TESTNET:
+		return "https://testnet.toncenter.com/api/v3"
+	default:
+		return ""
+	}
+}
+
 func uniqueNonEmpty(in []string) []string {
 	seen := make(map[string]struct{}, len(in))
 	out := make([]string, 0, len(in))
