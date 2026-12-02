@@ -34,6 +34,17 @@ func (n *NService) GetCryptoPrice(ctx context.Context, req request.GetCryptoPric
 	}
 	preferred := pricefetch.NormalizeSource(req.Source)
 
+	if format == "meta" {
+		meta := readPriceMeta(ctx)
+		if meta.UpdatedAt == 0 && meta.Source == "" {
+			if _, fillErr := n.refreshUSDPriceCache(ctx, preferred); fillErr != nil {
+				return nil, fmt.Errorf("crypto price meta unavailable: %w", fillErr)
+			}
+			meta = readPriceMeta(ctx)
+		}
+		return meta, nil
+	}
+
 	if format == "symbol" {
 		data, err := global.NODE_REDIS.Get(ctx, constant.CRYPTO_PRICE_SYMBOL).Result()
 		if err != nil {
