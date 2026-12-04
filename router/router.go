@@ -29,6 +29,7 @@ func (mRouter *MainRouter) InitRouter(Router *gin.RouterGroup) {
 		protected.POST("upsertAsset", apiHandler.UpsertAsset)
 		protected.POST("setAssetEnabled", apiHandler.SetAssetEnabled)
 		protected.GET("opsStatus", apiHandler.GetOpsStatus)
+		protected.GET("sweepStatus", apiHandler.GetSweepStatus)
 		protected.POST("retryFailedOutbox", apiHandler.RetryFailedOutbox)
 	}
 

@@ -23,6 +23,10 @@ func (n *NodeApi) GetOpsStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, common.OKWithData(status))
 }
 
+func (n *NodeApi) GetSweepStatus(c *gin.Context) {
+	c.JSON(http.StatusOK, common.OKWithData(service.NodeService.GetSweepStatus()))
+}
+
 func (n *NodeApi) RetryFailedOutbox(c *gin.Context) {
 	idStr := c.Query("id")
 	if idStr == "" {
