@@ -212,7 +212,8 @@ func SweepBlockchainTransactionCore(
 						continue
 					}
 
-					if _, err = redisq.EnqueueUnique(ctx, constantPendingTransaction, transaction.Hash); err != nil {
+					pending := sweepUtils.FormatPendingTx(sweepBlockHeight, transaction.Hash)
+					if _, err = redisq.EnqueueUnique(ctx, constantPendingTransaction, pending); err != nil {
 						global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), err.Error()))
 						time.Sleep(2 * time.Second)
 						return err
@@ -239,7 +240,7 @@ func SweepBlockchainTransactionDetails(
 ) {
 	defer utils.HandlePanic()
 
-	txHash, err := redisq.Pop(ctx, constantPendingTransaction)
+	pendingPayload, err := redisq.Pop(ctx, constantPendingTransaction)
 	if err != nil {
 		if redisq.IsEmpty(err) {
 			time.Sleep(2 * time.Second)
@@ -250,37 +251,37 @@ func SweepBlockchainTransactionDetails(
 		return
 	}
 
-	global.NODE_LOG.Info(fmt.Sprintf("%s -> handle tx: %s", constant.GetChainName(chainId), txHash))
+	global.NODE_LOG.Info(fmt.Sprintf("%s -> handle tx: %s", constant.GetChainName(chainId), pendingPayload))
 
-	err = handleTransactionDetails(ctx, client, chainId, publicKey, txHash)
+	err = handleTransactionDetails(ctx, client, chainId, publicKey, pendingPayload)
 
 	if err != nil {
-		global.NODE_LOG.Error(fmt.Sprintf("Can not handle the tx: %s, Retry | %s -> %s", txHash, constant.GetChainName(chainId), err.Error()))
+		global.NODE_LOG.Error(fmt.Sprintf("Can not handle the tx: %s, Retry | %s -> %s", pendingPayload, constant.GetChainName(chainId), err.Error()))
 
-		retryCount := (*txRetryCount)[txHash]
+		retryCount := (*txRetryCount)[pendingPayload]
 		retryCount++
 		if retryCount >= setup.SweepThreshold {
-			global.NODE_LOG.Error(fmt.Sprintf("give up tx after retries: %s", txHash))
-			if ackErr := redisq.Ack(ctx, constantPendingTransaction, txHash); ackErr != nil {
+			global.NODE_LOG.Error(fmt.Sprintf("give up tx after retries: %s", pendingPayload))
+			if ackErr := redisq.Ack(ctx, constantPendingTransaction, pendingPayload); ackErr != nil {
 				global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), ackErr.Error()))
 			}
-			delete(*txRetryCount, txHash)
+			delete(*txRetryCount, pendingPayload)
 			return
 		}
-		(*txRetryCount)[txHash] = retryCount
-		if rqErr := redisq.Requeue(ctx, constantPendingTransaction, txHash); rqErr != nil {
+		(*txRetryCount)[pendingPayload] = retryCount
+		if rqErr := redisq.Requeue(ctx, constantPendingTransaction, pendingPayload); rqErr != nil {
 			global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), rqErr.Error()))
 		}
 		time.Sleep(2 * time.Second)
 		return
 	}
 
-	if ackErr := redisq.Ack(ctx, constantPendingTransaction, txHash); ackErr != nil {
+	if ackErr := redisq.Ack(ctx, constantPendingTransaction, pendingPayload); ackErr != nil {
 		global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), ackErr.Error()))
 		time.Sleep(2 * time.Second)
 		return
 	}
-	delete(*txRetryCount, txHash)
+	delete(*txRetryCount, pendingPayload)
 }
 
 func handleTransactionDetails(
@@ -288,9 +289,13 @@ func handleTransactionDetails(
 	client NODE_Client.Client,
 	chainId uint,
 	publicKey *[]string,
-	txHash string,
+	pendingPayload string,
 ) error {
 	var err error
+	knownHeight, txHash := sweepUtils.ParsePendingTx(pendingPayload)
+	if txHash == "" {
+		return errors.New("empty evm pending tx payload")
+	}
 
 	client.URL = constant.GetRPCUrlByChainId(chainId)
 	var rpcDetail response.RPCTransactionDetail
@@ -311,7 +316,11 @@ func handleTransactionDetails(
 	jsonRpcRequest.Id = 1
 	jsonRpcRequest.Jsonrpc = "2.0"
 	jsonRpcRequest.Method = "eth_getBlockByNumber"
-	jsonRpcRequest.Params = []any{rpcDetail.Result.BlockNumber, false}
+	blockRef := rpcDetail.Result.BlockNumber
+	if (blockRef == "" || blockRef == "0x0") && knownHeight > 0 {
+		blockRef = "0x" + strconv.FormatInt(knownHeight, 16)
+	}
+	jsonRpcRequest.Params = []any{blockRef, false}
 
 	err = client.HTTPPost(ctx, jsonRpcRequest, &rpcBlockInfo)
 	if err != nil {
@@ -334,8 +343,12 @@ func handleTransactionDetails(
 	notifyRequest.Hash = rpcDetail.Result.Hash
 	notifyRequest.Chain = chainId
 	notifyRequest.BlockTimestamp = int(blockTimeStamp) * 1000
-	if blockNum, bnErr := utils.HexStringToUint64(rpcDetail.Result.BlockNumber); bnErr == nil {
+	notifyRequest.BlockNumber = knownHeight
+	if blockNum, bnErr := utils.HexStringToUint64(rpcDetail.Result.BlockNumber); bnErr == nil && blockNum > 0 {
 		notifyRequest.BlockNumber = int64(blockNum)
+	}
+	if notifyRequest.BlockNumber <= 0 {
+		return fmt.Errorf("evm tx %s missing block number", txHash)
 	}
 
 	if global.NODE_CONFIG.Blockchain.InnerTx {
@@ -586,7 +599,8 @@ func SweepBlockchainPendingBlock(
 						continue
 					}
 
-					if _, err = redisq.EnqueueUnique(ctx, constantPendingTransaction, transaction.Hash); err != nil {
+					pending := sweepUtils.FormatPendingTx(blockHeightInt, transaction.Hash)
+					if _, err = redisq.EnqueueUnique(ctx, constantPendingTransaction, pending); err != nil {
 						global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), err.Error()))
 						time.Sleep(2 * time.Second)
 						return
@@ -678,7 +692,8 @@ func SweepBlockchainPendingBlock(
 							continue
 						}
 
-						if _, err = redisq.EnqueueUnique(ctx, constantPendingTransaction, transaction.Hash); err != nil {
+						pending := sweepUtils.FormatPendingTx(blockHeightInt, transaction.Hash)
+						if _, err = redisq.EnqueueUnique(ctx, constantPendingTransaction, pending); err != nil {
 							global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), err.Error()))
 							time.Sleep(2 * time.Second)
 							return
@@ -810,7 +825,8 @@ func SweepBlockchainTransactionCoreForEthereum(
 					continue
 				}
 
-				if _, err = redisq.EnqueueUnique(ctx, constantPendingTransaction, transaction.Hash); err != nil {
+				pending := sweepUtils.FormatPendingTx(sweepBlockHeight, transaction.Hash)
+				if _, err = redisq.EnqueueUnique(ctx, constantPendingTransaction, pending); err != nil {
 					global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), err.Error()))
 					time.Sleep(2 * time.Second)
 					return err

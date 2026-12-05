@@ -36,6 +36,14 @@ type TronGetTxResponse struct {
 	BlockTimestamp int         `json:"block_timestamp"`
 }
 
+// TronGetTxInfoResponse is walletsolidity/gettransactioninfobyid — includes blockNumber.
+type TronGetTxInfoResponse struct {
+	ID             string `json:"id"`
+	BlockNumber    int64  `json:"blockNumber"`
+	BlockTimeStamp int64  `json:"blockTimeStamp"`
+	Fee            int64  `json:"fee"`
+}
+
 type TronTxRet struct {
 	ContractRet string `json:"contractRet"`
 }

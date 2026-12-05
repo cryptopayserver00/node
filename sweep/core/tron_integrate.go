@@ -182,7 +182,8 @@ func SweepTronBlockchainTransactionCore(
 					)
 
 					if isMonitorTx {
-						if _, err = redisq.EnqueueUnique(ctx, constantPendingTransaction, transaction.TxID); err != nil {
+						pending := sweepUtils.FormatPendingTx(sweepBlockHeight, transaction.TxID)
+						if _, err = redisq.EnqueueUnique(ctx, constantPendingTransaction, pending); err != nil {
 							global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), err.Error()))
 							time.Sleep(2 * time.Second)
 							return err
@@ -211,7 +212,7 @@ func SweepTronBlockchainTransactionDetails(
 ) {
 	defer utils.HandlePanic()
 
-	txHash, err := redisq.Pop(ctx, constantPendingTransaction)
+	pendingPayload, err := redisq.Pop(ctx, constantPendingTransaction)
 	if err != nil {
 		if redisq.IsEmpty(err) {
 			time.Sleep(2 * time.Second)
@@ -222,39 +223,39 @@ func SweepTronBlockchainTransactionDetails(
 		return
 	}
 
-	global.NODE_LOG.Info(fmt.Sprintf("%s -> handle tx: %s", constant.GetChainName(chainId), txHash))
+	global.NODE_LOG.Info(fmt.Sprintf("%s -> handle tx: %s", constant.GetChainName(chainId), pendingPayload))
 
-	err = handleTronTransactionDetails(ctx, client, chainId, publicKey, txHash)
+	err = handleTronTransactionDetails(ctx, client, chainId, publicKey, pendingPayload)
 
 	if err != nil {
-		global.NODE_LOG.Error(fmt.Sprintf("Can not handle the tx: %s, Retry | %s -> %s", txHash, constant.GetChainName(chainId), err.Error()))
+		global.NODE_LOG.Error(fmt.Sprintf("Can not handle the tx: %s, Retry | %s -> %s", pendingPayload, constant.GetChainName(chainId), err.Error()))
 
-		retryCount := (*txRetryCount)[txHash]
+		retryCount := (*txRetryCount)[pendingPayload]
 		retryCount++
 		if retryCount >= setup.SweepThreshold {
-			global.NODE_LOG.Error(fmt.Sprintf("give up tx after retries: %s", txHash))
-			err = redisq.Ack(ctx, constantPendingTransaction, txHash)
+			global.NODE_LOG.Error(fmt.Sprintf("give up tx after retries: %s", pendingPayload))
+			err = redisq.Ack(ctx, constantPendingTransaction, pendingPayload)
 			if err != nil {
 				global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), err.Error()))
 				time.Sleep(2 * time.Second)
 				return
 			}
-			delete(*txRetryCount, txHash)
+			delete(*txRetryCount, pendingPayload)
 			return
 		}
-		(*txRetryCount)[txHash] = retryCount
-		_ = redisq.Requeue(ctx, constantPendingTransaction, txHash)
+		(*txRetryCount)[pendingPayload] = retryCount
+		_ = redisq.Requeue(ctx, constantPendingTransaction, pendingPayload)
 		time.Sleep(2 * time.Second)
 		return
 	}
 
-	err = redisq.Ack(ctx, constantPendingTransaction, txHash)
+	err = redisq.Ack(ctx, constantPendingTransaction, pendingPayload)
 	if err != nil {
 		global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), err.Error()))
 		time.Sleep(2 * time.Second)
 		return
 	}
-	delete(*txRetryCount, txHash)
+	delete(*txRetryCount, pendingPayload)
 }
 
 func handleTronTransactionDetails(
@@ -262,9 +263,13 @@ func handleTronTransactionDetails(
 	client NODE_Client.Client,
 	chainId uint,
 	publicKey *[]string,
-	txHash string,
+	pendingPayload string,
 ) error {
 	var err error
+	knownHeight, txHash := sweepUtils.ParsePendingTx(pendingPayload)
+	if txHash == "" {
+		return errors.New("empty tron pending tx payload")
+	}
 
 	client.URL = constant.TronGetTxByIdByNetwork(chainId)
 	client.Headers = map[string]string{
@@ -297,7 +302,25 @@ func handleTronTransactionDetails(
 	notifyRequest.Hash = txResponse.TxID
 	notifyRequest.Chain = chainId
 	notifyRequest.BlockTimestamp = txResponse.RawData.Timestamp
-	notifyRequest.BlockNumber = int64(txResponse.BlockNumber)
+	notifyRequest.BlockNumber = knownHeight
+	if notifyRequest.BlockNumber <= 0 && txResponse.BlockNumber > 0 {
+		notifyRequest.BlockNumber = int64(txResponse.BlockNumber)
+	}
+	// gettransactionbyid often omits blockNumber — fill from gettransactioninfobyid.
+	if notifyRequest.BlockNumber <= 0 {
+		if bn, ts, infoErr := fetchTronTxBlockInfo(ctx, client, chainId, txHash); infoErr != nil {
+			global.NODE_LOG.Error(fmt.Sprintf("%s -> gettransactioninfobyid failed for %s: %s",
+				constant.GetChainName(chainId), txHash, infoErr.Error()))
+		} else {
+			notifyRequest.BlockNumber = bn
+			if ts > 0 {
+				notifyRequest.BlockTimestamp = int(ts)
+			}
+		}
+	}
+	if notifyRequest.BlockNumber <= 0 {
+		return fmt.Errorf("tron tx %s missing block number", txHash)
+	}
 
 	contractType := txResponse.RawData.Contract[0].Type
 
@@ -311,6 +334,29 @@ func handleTronTransactionDetails(
 	}
 
 	return err
+}
+
+func fetchTronTxBlockInfo(
+	ctx context.Context,
+	client NODE_Client.Client,
+	chainId uint,
+	txHash string,
+) (blockNumber int64, blockTimeStamp int64, err error) {
+	infoClient := client
+	infoClient.URL = constant.TronGetTxInfoByIdByNetwork(chainId)
+	infoClient.Headers = map[string]string{
+		"TRON-PRO-API-KEY": constant.GetRandomHTTPKeyByNetwork(chainId),
+	}
+	var txRequest request.TronGetBlockTxByIdRequest
+	txRequest.Value = txHash
+	var info response.TronGetTxInfoResponse
+	if err = infoClient.HTTPPost(ctx, txRequest, &info); err != nil {
+		return 0, 0, err
+	}
+	if info.BlockNumber <= 0 {
+		return 0, 0, errors.New("empty blockNumber in tx info")
+	}
+	return info.BlockNumber, info.BlockTimeStamp, nil
 }
 
 func handleTransferContractTx(ctx context.Context, chainId uint, publicKey *[]string, notifyRequest request.NotificationRequest, txResponse response.TronGetTxResponse) error {

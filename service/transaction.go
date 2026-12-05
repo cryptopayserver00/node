@@ -12,6 +12,7 @@ import (
 	"node/model/common"
 	"node/model/node/request"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -74,6 +75,15 @@ func (n *NService) SaveOwnTx(ctx context.Context, req request.NotificationReques
 		}
 		if exists {
 			id = existID
+			// Heal rows that were saved without a block height (legacy Tron/Sol bug).
+			if req.BlockNumber > 0 {
+				_ = conn.Model(&model.OwnTransaction{}).
+					Where("id = ? AND (block_number IS NULL OR block_number <= 0)", existID).
+					Updates(map[string]any{
+						"block_number": req.BlockNumber,
+						"updated_at":   time.Now(),
+					}).Error
+			}
 			return nil
 		}
 

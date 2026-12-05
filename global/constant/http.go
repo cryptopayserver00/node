@@ -140,6 +140,19 @@ func TronGetTxByIdByNetwork(network uint) string {
 	}
 }
 
+// TronGetTxInfoByIdByNetwork returns tx receipt/info including blockNumber.
+// gettransactionbyid alone often omits blockNumber.
+func TronGetTxInfoByIdByNetwork(network uint) string {
+	switch network {
+	case TRON_MAINNET:
+		return TrongridMainnetAPI + "/walletsolidity/gettransactioninfobyid"
+	case TRON_NILE:
+		return TrongridNileAPI + "/walletsolidity/gettransactioninfobyid"
+	default:
+		panic("not support")
+	}
+}
+
 func TronValidateAddressByNetwork(network uint) string {
 	switch network {
 	case TRON_MAINNET:

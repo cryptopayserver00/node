@@ -254,7 +254,8 @@ func SweepSolBlockchainTransactionCore(
 
 				if isMonitorTx {
 					sign := parsedTx.Signatures[0].String()
-					if _, err = redisq.EnqueueUnique(ctx, constantPendingTransaction, sign); err != nil {
+					pending := sweepUtils.FormatPendingTx(sweepBlockHeight, sign)
+					if _, err = redisq.EnqueueUnique(ctx, constantPendingTransaction, pending); err != nil {
 						global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), err.Error()))
 						time.Sleep(2 * time.Second)
 						return err
@@ -280,7 +281,7 @@ func SweepSolBlockchainTransactionDetails(
 ) {
 	defer utils.HandlePanic()
 
-	txHash, err := redisq.Pop(ctx, constantPendingTransaction)
+	pendingPayload, err := redisq.Pop(ctx, constantPendingTransaction)
 	if err != nil {
 		if redisq.IsEmpty(err) {
 			time.Sleep(2 * time.Second)
@@ -291,47 +292,52 @@ func SweepSolBlockchainTransactionDetails(
 		return
 	}
 
-	global.NODE_LOG.Info(fmt.Sprintf("%s -> handle tx: %s", constant.GetChainName(chainId), txHash))
+	global.NODE_LOG.Info(fmt.Sprintf("%s -> handle tx: %s", constant.GetChainName(chainId), pendingPayload))
 
-	err = handleSolTransactionDetails(ctx, chainId, publicKey, txHash)
+	err = handleSolTransactionDetails(ctx, chainId, publicKey, pendingPayload)
 
 	if err != nil {
-		global.NODE_LOG.Error(fmt.Sprintf("Can not handle the tx: %s, Retry | %s -> %s", txHash, constant.GetChainName(chainId), err.Error()))
+		global.NODE_LOG.Error(fmt.Sprintf("Can not handle the tx: %s, Retry | %s -> %s", pendingPayload, constant.GetChainName(chainId), err.Error()))
 
-		retryCount := (*txRetryCount)[txHash]
+		retryCount := (*txRetryCount)[pendingPayload]
 		retryCount++
 		if retryCount >= setup.SweepThreshold {
-			global.NODE_LOG.Error(fmt.Sprintf("give up tx after retries: %s", txHash))
-			err = redisq.Ack(ctx, constantPendingTransaction, txHash)
+			global.NODE_LOG.Error(fmt.Sprintf("give up tx after retries: %s", pendingPayload))
+			err = redisq.Ack(ctx, constantPendingTransaction, pendingPayload)
 			if err != nil {
 				global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), err.Error()))
 				time.Sleep(2 * time.Second)
 				return
 			}
-			delete(*txRetryCount, txHash)
+			delete(*txRetryCount, pendingPayload)
 			return
 		}
-		(*txRetryCount)[txHash] = retryCount
-		_ = redisq.Requeue(ctx, constantPendingTransaction, txHash)
+		(*txRetryCount)[pendingPayload] = retryCount
+		_ = redisq.Requeue(ctx, constantPendingTransaction, pendingPayload)
 		time.Sleep(2 * time.Second)
 		return
 	}
 
-	err = redisq.Ack(ctx, constantPendingTransaction, txHash)
+	err = redisq.Ack(ctx, constantPendingTransaction, pendingPayload)
 	if err != nil {
 		global.NODE_LOG.Error(fmt.Sprintf("%s -> %s", constant.GetChainName(chainId), err.Error()))
 		time.Sleep(2 * time.Second)
 		return
 	}
-	delete(*txRetryCount, txHash)
+	delete(*txRetryCount, pendingPayload)
 }
 
 func handleSolTransactionDetails(
 	ctx context.Context,
 	chainId uint,
 	publicKey *[]string,
-	txHash string,
+	pendingPayload string,
 ) error {
+	knownHeight, txHash := sweepUtils.ParsePendingTx(pendingPayload)
+	if txHash == "" {
+		return errors.New("empty sol pending tx payload")
+	}
+
 	endpoint := constant.GetRPCUrlByChainId(chainId)
 	client := rpc.New(endpoint)
 
@@ -374,7 +380,13 @@ func handleSolTransactionDetails(
 
 	notifyRequest.Hash = transaction.Signatures[0].String()
 	notifyRequest.Chain = chainId
-	notifyRequest.BlockNumber = int64(transactionResult.Slot)
+	notifyRequest.BlockNumber = knownHeight
+	if notifyRequest.BlockNumber <= 0 && transactionResult.Slot > 0 {
+		notifyRequest.BlockNumber = int64(transactionResult.Slot)
+	}
+	if notifyRequest.BlockNumber <= 0 {
+		return fmt.Errorf("sol tx %s missing slot/block number", txHash)
+	}
 
 	if transactionResult.BlockTime != nil {
 		notifyRequest.BlockTimestamp = int(transactionResult.BlockTime.Time().Unix()) * 1000
