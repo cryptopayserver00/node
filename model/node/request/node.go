@@ -91,6 +91,13 @@ type GetEthPendingTransaction struct {
 	Hash    string `json:"hash" form:"hash" binding:"required"`
 }
 
+// GetBalance is the unified multi-chain address balance query.
+type GetBalance struct {
+	ChainId uint   `json:"chain_id" form:"chain_id" binding:"required"`
+	Address string `json:"address" form:"address" binding:"required"`
+	Coin    string `json:"coin" form:"coin" binding:"required"`
+}
+
 // btc
 type GetBtcBalance struct {
 	ChainId uint   `json:"chain_id" form:"chain_id" binding:"required"`

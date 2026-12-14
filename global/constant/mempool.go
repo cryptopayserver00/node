@@ -103,6 +103,24 @@ func MempoolGetUtxoByNetwork(network uint) string {
 	}
 }
 
+// MempoolGetAddressByNetwork returns Esplora address summary (chain_stats / mempool_stats).
+func MempoolGetAddressByNetwork(network uint) string {
+	switch network {
+	case BTC_MAINNET:
+		return "https://mempool.space/api/address/%s"
+	case BTC_TESTNET:
+		return "https://mempool.space/testnet/api/address/%s"
+	case LTC_MAINNET:
+		return "https://litecoinspace.org/api/address/%s"
+	case LTC_TESTNET:
+		return "https://litecoinspace.org/testnet/api/address/%s"
+	case BCH_MAINNET:
+		return "https://bchexplorer.cash/api/address/%s"
+	default:
+		return ""
+	}
+}
+
 // MempoolGetAddressTxsByNetwork returns confirmed+recent txs for an address (Esplora).
 func MempoolGetAddressTxsByNetwork(network uint) string {
 	switch network {

@@ -34,6 +34,29 @@ func (n *NodeApi) GetNetworkInfo(c *gin.Context) {
 	c.JSON(http.StatusOK, res)
 }
 
+func (n *NodeApi) GetBalance(c *gin.Context) {
+	var res common.Response
+	var req request.GetBalance
+
+	err := c.ShouldBind(&req)
+	if err != nil {
+		global.NODE_LOG.Error(err.Error())
+		res = common.FailWithMessage(err.Error())
+		c.JSON(http.StatusOK, res)
+		return
+	}
+
+	result, err := service.NodeService.GetBalance(c, req)
+	if err != nil {
+		res = common.FailWithMessage(err.Error())
+		c.JSON(http.StatusOK, res)
+		return
+	}
+
+	res = common.OkWithDetailed(common.Success, "Request data successful", result)
+	c.JSON(http.StatusOK, res)
+}
+
 func (n *NodeApi) StoreWalletAddress(c *gin.Context) {
 	var res common.Response
 	var wallet request.StoreUserWallet

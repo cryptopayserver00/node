@@ -32,6 +32,7 @@ var (
 	TatumGetBitcoinCashInfo                = TatumAPI + "/bcash/info"
 	TatumGetBitcoinCashBlockByHashOrHeight = TatumAPI + "/bcash/block/"
 	TatumGetBitcoinCashTxByHash            = TatumAPI + "/bcash/transaction/"
+	TatumGetBitcoinCashBalance             = TatumAPI + "/bcash/address/balance/"
 )
 
 var TatumSupportChain = []uint{

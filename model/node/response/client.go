@@ -2,6 +2,9 @@ package response
 
 type ClientBalanceResponse struct {
 	Balance float64 `json:"balance"`
+	// Amount is the preferred human-readable quantity (avoids float precision loss).
+	Amount string `json:"amount,omitempty"`
+	Coin   string `json:"coin,omitempty"`
 }
 
 type ClientBtcTxResponse struct {
