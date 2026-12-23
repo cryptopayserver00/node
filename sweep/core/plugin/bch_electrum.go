@@ -47,7 +47,10 @@ type bchElectrumVerboseTx struct {
 	} `json:"vout"`
 }
 
-func bchElectrumEndpoints() []electrum.Endpoint {
+func bchElectrumEndpoints(chainId uint) []electrum.Endpoint {
+	if chainId == constant.BCH_MAINNET {
+		return electrum.BchMainnetEndpoints()
+	}
 	return electrum.BchChipnetEndpoints()
 }
 
@@ -64,10 +67,13 @@ func bchSweepAddrEqual(a, b string) bool {
 	return na != "" && na == normalizeBchSweepAddr(b)
 }
 
-func ensureBchtestCashAddr(address string) string {
+func ensureBchCashAddr(chainId uint, address string) string {
 	s := strings.TrimSpace(address)
 	if s == "" || strings.Contains(s, ":") {
 		return s
+	}
+	if chainId == constant.BCH_MAINNET {
+		return "bitcoincash:" + s
 	}
 	return "bchtest:" + s
 }
@@ -79,13 +85,13 @@ func bchCoinsToSats(coins float64) int64 {
 	return int64(math.Round(coins * 1e8))
 }
 
-// GetBchBlockHeightByElectrum reads chipnet tip height from Fulcrum.
+// GetBchBlockHeightByElectrum reads the tip height from Fulcrum.
 func GetBchBlockHeightByElectrum(ctx context.Context, chainId uint) int64 {
-	if chainId != constant.BCH_TESTNET {
+	if chainId != constant.BCH_TESTNET && chainId != constant.BCH_MAINNET {
 		return 0
 	}
 	var tip bchElectrumHeaderTip
-	if _, err := electrum.CallFirst(ctx, bchElectrumEndpoints(), "blockchain.headers.subscribe", nil, &tip); err != nil {
+	if _, err := electrum.CallFirst(ctx, bchElectrumEndpoints(chainId), "blockchain.headers.subscribe", []any{}, &tip); err != nil {
 		global.NODE_LOG.Error(fmt.Sprintf("%s -> electrum tip: %v", constant.GetChainName(chainId), err))
 		return 0
 	}
@@ -108,7 +114,7 @@ func HandleBchBlockTransactionsByElectrum(
 		return nil
 	}
 
-	sess, err := electrum.DialFirst(ctx, bchElectrumEndpoints())
+	sess, err := electrum.DialFirst(ctx, bchElectrumEndpoints(chainId))
 	if err != nil {
 		global.NODE_LOG.Error(fmt.Sprintf("%s -> electrum dial: %v", constant.GetChainName(chainId), err))
 		time.Sleep(2 * time.Second)
@@ -118,7 +124,7 @@ func HandleBchBlockTransactionsByElectrum(
 
 	seen := make(map[string]struct{})
 	for _, key := range *publicKey {
-		cashAddr := ensureBchtestCashAddr(key)
+		cashAddr := ensureBchCashAddr(chainId, key)
 		var history []bchElectrumHistoryItem
 		if err := sess.Call(ctx, "blockchain.address.get_history", []any{cashAddr}, &history); err != nil {
 			global.NODE_LOG.Error(fmt.Sprintf("%s -> electrum history %s: %v", constant.GetChainName(chainId), cashAddr, err))
@@ -144,6 +150,32 @@ func HandleBchBlockTransactionsByElectrum(
 	return nil
 }
 
+// BchElectrumConfirmedTx is a mined tx from an address's Fulcrum history.
+type BchElectrumConfirmedTx struct {
+	Height int64
+	TxHash string
+}
+
+func DialBchElectrum(ctx context.Context, chainId uint) (*electrum.Session, error) {
+	return electrum.DialFirst(ctx, bchElectrumEndpoints(chainId))
+}
+
+// GetBchAddressConfirmedHistoryByElectrum returns mined txs (height > 0) for an address.
+func GetBchAddressConfirmedHistoryByElectrum(ctx context.Context, sess *electrum.Session, chainId uint, address string) ([]BchElectrumConfirmedTx, error) {
+	var history []bchElectrumHistoryItem
+	if err := sess.Call(ctx, "blockchain.address.get_history", []any{ensureBchCashAddr(chainId, address)}, &history); err != nil {
+		return nil, err
+	}
+	out := make([]BchElectrumConfirmedTx, 0, len(history))
+	for _, item := range history {
+		if item.Height <= 0 || item.TxHash == "" {
+			continue
+		}
+		out = append(out, BchElectrumConfirmedTx{Height: item.Height, TxHash: item.TxHash})
+	}
+	return out, nil
+}
+
 func HandleBchPendingBlockByElectrum(
 	ctx context.Context,
 	chainId uint,
@@ -162,7 +194,7 @@ func HandleBchTransactionDetailsByElectrum(
 ) error {
 	global.NODE_LOG.Info(fmt.Sprintf("%s -> handle electrum detail: %s", constant.GetChainName(chainId), txHash))
 
-	sess, err := electrum.DialFirst(ctx, bchElectrumEndpoints())
+	sess, err := electrum.DialFirst(ctx, bchElectrumEndpoints(chainId))
 	if err != nil {
 		return err
 	}
@@ -299,7 +331,7 @@ func HandleBchTransactionDetailsByElectrum(
 	}
 
 	if !isProcess {
-		return fmt.Errorf("no monitored address matched for tx: %s", txid)
+		return fmt.Errorf("%w for tx: %s", sweepUtils.ErrNoMonitoredMatch, txid)
 	}
 	return nil
 }

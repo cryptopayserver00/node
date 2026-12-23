@@ -166,7 +166,7 @@ func HandleBchTransactionDetailsByTatum(
 	}
 
 	if !isProcess {
-		return fmt.Errorf("no monitored address matched for tx: %s", notifyRequest.Hash)
+		return fmt.Errorf("%w for tx: %s", sweepUtils.ErrNoMonitoredMatch, notifyRequest.Hash)
 	}
 	return nil
 }
@@ -391,7 +391,7 @@ func HandleBchTransactionDetailsByMempool(
 	}
 
 	if !isProcess {
-		return fmt.Errorf("no monitored address matched for tx: %s", notifyRequest.Hash)
+		return fmt.Errorf("%w for tx: %s", sweepUtils.ErrNoMonitoredMatch, notifyRequest.Hash)
 	}
 
 	return nil

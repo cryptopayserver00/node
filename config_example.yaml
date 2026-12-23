@@ -45,6 +45,15 @@ blockchain:
   pol: false
   avax: false
   base: false
+  # 按监听地址拉交易判断入账，代替逐块扫块（对应链仍需在上面设为 true）。
+  # solana: getSignaturesForAddress（钱包 + USDT/USDC/WSOL 关联代币账户）
+  # bch: Fulcrum/Electrum 地址历史（主网/chipnet 均可，不依赖 blockchain-plugin.bitcoincash）
+  address-poll:
+    solana: false
+    bch: false
+    interval-seconds: 30 # 两轮全量轮询之间的间隔
+    rps: 5 # 单链 RPC/API 每秒请求上限
+    initial-limit: 100 # solana：地址首次轮询最多回看的交易数
 
 blockchain-plugin:
   bitcoin: "tatum" # tatum | mempool

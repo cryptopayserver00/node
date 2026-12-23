@@ -4,6 +4,7 @@ import (
 	"context"
 	"node/global"
 	"node/global/constant"
+	"node/sweep/core"
 	"node/sweep/mainnet"
 	"node/sweep/testnet"
 )
@@ -57,7 +58,12 @@ func EnabledAdapters() []Adapter {
 			}
 		}))
 	}
-	if cfg.Bch {
+	if cfg.Bch && cfg.AddressPoll.Bch {
+		chainId := pickChain(mainnetMode, constant.BCH_MAINNET, constant.BCH_TESTNET)
+		out = append(out, NewFuncAdapter(chainId, "bitcoincash-address", func(ctx context.Context) {
+			core.RunBchAddressPoll(ctx, chainId)
+		}))
+	} else if cfg.Bch {
 		out = append(out, NewFuncAdapter(pickChain(mainnetMode, constant.BCH_MAINNET, constant.BCH_TESTNET), "bitcoincash", func(ctx context.Context) {
 			if mainnetMode {
 				mainnet.SweepBchBlockchain(ctx)
@@ -75,7 +81,12 @@ func EnabledAdapters() []Adapter {
 			}
 		}))
 	}
-	if cfg.Solana {
+	if cfg.Solana && cfg.AddressPoll.Solana {
+		chainId := pickChain(mainnetMode, constant.SOL_MAINNET, constant.SOL_DEVNET)
+		out = append(out, NewFuncAdapter(chainId, "solana-address", func(ctx context.Context) {
+			core.RunSolAddressPoll(ctx, chainId)
+		}))
+	} else if cfg.Solana {
 		out = append(out, NewFuncAdapter(pickChain(mainnetMode, constant.SOL_MAINNET, constant.SOL_DEVNET), "solana", func(ctx context.Context) {
 			if mainnetMode {
 				mainnet.SweepSolBlockchain(ctx)

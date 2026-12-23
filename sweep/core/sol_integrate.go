@@ -296,6 +296,11 @@ func SweepSolBlockchainTransactionDetails(
 
 	err = handleSolTransactionDetails(ctx, chainId, publicKey, pendingPayload)
 
+	if errors.Is(err, sweepUtils.ErrNoMonitoredMatch) {
+		global.NODE_LOG.Info(fmt.Sprintf("%s -> skip tx: %s", constant.GetChainName(chainId), err.Error()))
+		err = nil
+	}
+
 	if err != nil {
 		global.NODE_LOG.Error(fmt.Sprintf("Can not handle the tx: %s, Retry | %s -> %s", pendingPayload, constant.GetChainName(chainId), err.Error()))
 
@@ -553,7 +558,7 @@ func handleSolTransactionDetails(
 	}
 
 	if !isProcess {
-		return fmt.Errorf("no monitored address matched for tx: %s", notifyRequest.Hash)
+		return fmt.Errorf("%w for tx: %s", sweepUtils.ErrNoMonitoredMatch, notifyRequest.Hash)
 	}
 
 	return nil

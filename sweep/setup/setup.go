@@ -213,7 +213,7 @@ func SetupPublicKey(ctx context.Context) {
 	}
 
 	var wallets []model.Wallet
-	err = global.NODE_DB.WithContext(ctx).Select("chain_id", "address").Find(&wallets).Error
+	err = global.NODE_DB.WithContext(ctx).Select("chain_id", "address").Where("status = ?", 1).Find(&wallets).Error
 	if err != nil {
 		global.NODE_LOG.Error(err.Error())
 		return
@@ -486,6 +486,29 @@ func SavePublicKeyToRedis(ctx context.Context, chainId uint, address string) (er
 		return
 	}
 	global.NODE_LOG.Info(fmt.Sprintf("SavePublicKeyToRedis: %s, %s", constant.GetChainName(chainId), address))
+	return nil
+}
+
+func RemovePublicKeyFromRedis(ctx context.Context, chainId uint, address string) (err error) {
+	st, ok := GetChainState(chainId)
+	if !ok {
+		return nil
+	}
+	if global.NODE_REDIS != nil {
+		if _, err = global.NODE_REDIS.SRem(ctx, st.PublicKeyKey, address).Result(); err != nil {
+			return err
+		}
+	}
+	if st.PublicKeys != nil && len(*st.PublicKeys) > 0 {
+		filtered := (*st.PublicKeys)[:0]
+		for _, pk := range *st.PublicKeys {
+			if pk != address {
+				filtered = append(filtered, pk)
+			}
+		}
+		*st.PublicKeys = filtered
+	}
+	global.NODE_LOG.Info(fmt.Sprintf("RemovePublicKeyFromRedis: %s, %s", constant.GetChainName(chainId), address))
 	return nil
 }
 

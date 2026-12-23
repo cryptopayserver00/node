@@ -2,6 +2,7 @@ package config
 
 import (
 	"strings"
+	"time"
 
 	"go.uber.org/zap/zapcore"
 )
@@ -178,6 +179,43 @@ type Blockchain struct {
 	Pol          bool   `mapstructure:"pol" json:"pol" yaml:"pol"`
 	Avax         bool   `mapstructure:"avax" json:"avax" yaml:"avax"`
 	Base         bool   `mapstructure:"base" json:"base" yaml:"base"`
+	// AddressPoll 对指定链改用「按监听地址拉交易」代替逐块扫块（链本身仍需在上面开启）。
+	AddressPoll AddressPoll `mapstructure:"address-poll" json:"address-poll" yaml:"address-poll"`
+}
+
+type AddressPoll struct {
+	Solana bool `mapstructure:"solana" json:"solana" yaml:"solana"`
+	Bch    bool `mapstructure:"bch" json:"bch" yaml:"bch"`
+	// IntervalSeconds 两轮全量地址轮询之间的间隔，默认 30。
+	IntervalSeconds int `mapstructure:"interval-seconds" json:"interval-seconds" yaml:"interval-seconds"`
+	// RPS 单条链对 RPC/API 的每秒请求上限，默认 5。
+	RPS float64 `mapstructure:"rps" json:"rps" yaml:"rps"`
+	// InitialLimit Solana 地址首次轮询（无游标）时最多回看的交易数，默认 100。
+	InitialLimit int `mapstructure:"initial-limit" json:"initial-limit" yaml:"initial-limit"`
+}
+
+func (a AddressPoll) EffectiveInterval() time.Duration {
+	if a.IntervalSeconds <= 0 {
+		return 30 * time.Second
+	}
+	return time.Duration(a.IntervalSeconds) * time.Second
+}
+
+func (a AddressPoll) EffectiveRPS() float64 {
+	if a.RPS <= 0 {
+		return 5
+	}
+	return a.RPS
+}
+
+func (a AddressPoll) EffectiveInitialLimit() int {
+	if a.InitialLimit <= 0 {
+		return 100
+	}
+	if a.InitialLimit > 1000 {
+		return 1000
+	}
+	return a.InitialLimit
 }
 
 const (

@@ -1,6 +1,9 @@
 package response
 
-import "node/model"
+import (
+	"node/model"
+	"time"
+)
 
 // type NetworkInfo struct {
 // 	TatumUrl    string `json:"tatum_url"`
@@ -41,6 +44,43 @@ type OwnListResponse struct {
 	Total        int64                  `json:"total"`
 	Page         int                    `json:"page"`
 	PageSize     int                    `json:"pageSize"`
+}
+
+// WalletAddressItem exposes the fields NODE_MODEL hides from JSON (id, status, timestamps)
+// for the admin address-management endpoints.
+type WalletAddressItem struct {
+	ID              uint      `json:"id"`
+	Address         string    `json:"address"`
+	ChainId         uint      `json:"chain_id"`
+	NetworkName     string    `json:"network_name"`
+	Source          string    `json:"source"`
+	AccountRef      string    `json:"account_ref"`
+	WatchFromHeight int64     `json:"watch_from_height"`
+	Status          int       `json:"status"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+func NewWalletAddressItem(w model.Wallet) WalletAddressItem {
+	return WalletAddressItem{
+		ID:              w.ID,
+		Address:         w.Address,
+		ChainId:         w.ChainId,
+		NetworkName:     w.NetworkName,
+		Source:          w.Source,
+		AccountRef:      w.AccountRef,
+		WatchFromHeight: w.WatchFromHeight,
+		Status:          w.Status,
+		CreatedAt:       w.CreatedAt,
+		UpdatedAt:       w.UpdatedAt,
+	}
+}
+
+type WalletAddressListResponse struct {
+	Wallets  []WalletAddressItem `json:"wallets"`
+	Total    int64               `json:"total"`
+	Page     int                 `json:"page"`
+	PageSize int                 `json:"page_size"`
 }
 
 type FreeCoinResponse struct {

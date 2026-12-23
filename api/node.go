@@ -103,6 +103,54 @@ func (n *NodeApi) BulkStoreUserWallet(c *gin.Context) {
 	c.JSON(http.StatusOK, res)
 }
 
+func (n *NodeApi) ListWalletAddresses(c *gin.Context) {
+	var req request.ListWalletAddressesRequest
+	if err := c.ShouldBind(&req); err != nil {
+		global.NODE_LOG.Error(err.Error())
+		c.JSON(http.StatusOK, common.FailWithMessage(err.Error()))
+		return
+	}
+
+	result, err := service.NodeService.ListWalletAddresses(c.Request.Context(), req)
+	if err != nil {
+		c.JSON(http.StatusOK, common.FailWithMessage(err.Error()))
+		return
+	}
+	c.JSON(http.StatusOK, common.OKWithData(result))
+}
+
+func (n *NodeApi) SetWalletAddressStatus(c *gin.Context) {
+	var req request.SetWalletAddressStatusRequest
+	if err := c.ShouldBind(&req); err != nil {
+		global.NODE_LOG.Error(err.Error())
+		c.JSON(http.StatusOK, common.FailWithMessage(err.Error()))
+		return
+	}
+
+	result, err := service.NodeService.SetWalletAddressStatus(c.Request.Context(), req)
+	if err != nil {
+		c.JSON(http.StatusOK, common.FailWithMessage(err.Error()))
+		return
+	}
+	c.JSON(http.StatusOK, common.OKWithData(response.NewWalletAddressItem(result)))
+}
+
+func (n *NodeApi) DeleteWalletAddress(c *gin.Context) {
+	var req request.DeleteWalletAddressRequest
+	if err := c.ShouldBind(&req); err != nil {
+		global.NODE_LOG.Error(err.Error())
+		c.JSON(http.StatusOK, common.FailWithMessage(err.Error()))
+		return
+	}
+
+	result, err := service.NodeService.DeleteWalletAddress(c.Request.Context(), req)
+	if err != nil {
+		c.JSON(http.StatusOK, common.FailWithMessage(err.Error()))
+		return
+	}
+	c.JSON(http.StatusOK, common.OKWithData(response.NewWalletAddressItem(result)))
+}
+
 func (n *NodeApi) GetTransactionsByChainAndAddress(c *gin.Context) {
 	ctx := c.Request.Context()
 

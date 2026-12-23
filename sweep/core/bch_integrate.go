@@ -2,11 +2,13 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"node/global"
 	"node/global/constant"
 	"node/sweep/core/plugin"
 	"node/sweep/setup"
+	sweepUtils "node/sweep/utils"
 	"node/utils"
 	NODE_Client "node/utils/http"
 	"node/utils/redisq"
@@ -15,20 +17,22 @@ import (
 	"time"
 )
 
-func SetupBchLatestBlockHeight(ctx context.Context, client NODE_Client.Client, chainId uint) {
-	var blockHeight int64
+func getBchTipHeight(ctx context.Context, client NODE_Client.Client, chainId uint) int64 {
 	if chainId == constant.BCH_TESTNET {
 		// Chipnet has no public Esplora; tip comes from Fulcrum/Electrum.
-		blockHeight = plugin.GetBchBlockHeightByElectrum(ctx, chainId)
-	} else {
-		switch global.NODE_CONFIG.BlockchainPlugin.BitcoinCash {
-		case Tatum:
-			blockHeight = plugin.GetBchBlockHeightByTatum(ctx, client, chainId)
-		case Mempool:
-			blockHeight = plugin.GetBchBlockHeightByMempool(ctx, client, chainId)
-		}
+		return plugin.GetBchBlockHeightByElectrum(ctx, chainId)
 	}
+	switch global.NODE_CONFIG.BlockchainPlugin.BitcoinCash {
+	case Tatum:
+		return plugin.GetBchBlockHeightByTatum(ctx, client, chainId)
+	case Mempool:
+		return plugin.GetBchBlockHeightByMempool(ctx, client, chainId)
+	}
+	return 0
+}
 
+func SetupBchLatestBlockHeight(ctx context.Context, client NODE_Client.Client, chainId uint) {
+	blockHeight := getBchTipHeight(ctx, client, chainId)
 	if blockHeight > 0 {
 		setup.SetupLatestBlockHeight(ctx, chainId, blockHeight)
 		time.Sleep(10 * time.Second)
@@ -111,6 +115,37 @@ func SweepBchBlockchainTransactionDetails(
 	txRetryCount *map[string]int,
 	constantPendingTransaction string,
 ) {
+	var handle func(txHash string) error
+	if chainId == constant.BCH_TESTNET {
+		handle = func(txHash string) error {
+			return plugin.HandleBchTransactionDetailsByElectrum(ctx, chainId, publicKey, txHash)
+		}
+	} else {
+		switch global.NODE_CONFIG.BlockchainPlugin.BitcoinCash {
+		case Tatum:
+			handle = func(txHash string) error {
+				return plugin.HandleBchTransactionDetailsByTatum(ctx, client, chainId, publicKey, constantPendingTransaction, txHash)
+			}
+		case Mempool:
+			handle = func(txHash string) error {
+				return plugin.HandleBchTransactionDetailsByMempool(ctx, client, chainId, publicKey, constantPendingTransaction, txHash)
+			}
+		default:
+			time.Sleep(2 * time.Second)
+			return
+		}
+	}
+	processBchPendingTx(ctx, chainId, txRetryCount, constantPendingTransaction, handle)
+}
+
+// processBchPendingTx pops one pending tx, runs handle, and acks / retries it.
+func processBchPendingTx(
+	ctx context.Context,
+	chainId uint,
+	txRetryCount *map[string]int,
+	constantPendingTransaction string,
+	handle func(txHash string) error,
+) {
 	defer utils.HandlePanic()
 
 	txHash, err := redisq.Pop(ctx, constantPendingTransaction)
@@ -124,17 +159,11 @@ func SweepBchBlockchainTransactionDetails(
 		return
 	}
 
-	if chainId == constant.BCH_TESTNET {
-		err = plugin.HandleBchTransactionDetailsByElectrum(ctx, chainId, publicKey, txHash)
-	} else {
-		switch global.NODE_CONFIG.BlockchainPlugin.BitcoinCash {
-		case Tatum:
-			err = plugin.HandleBchTransactionDetailsByTatum(ctx, client, chainId, publicKey, constantPendingTransaction, txHash)
-		case Mempool:
-			err = plugin.HandleBchTransactionDetailsByMempool(ctx, client, chainId, publicKey, constantPendingTransaction, txHash)
-		default:
-			return
-		}
+	err = handle(txHash)
+
+	if errors.Is(err, sweepUtils.ErrNoMonitoredMatch) {
+		global.NODE_LOG.Info(fmt.Sprintf("%s -> skip tx: %s", constant.GetChainName(chainId), err.Error()))
+		err = nil
 	}
 
 	if err != nil {

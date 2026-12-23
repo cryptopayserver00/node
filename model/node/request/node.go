@@ -3,6 +3,7 @@ package request
 type StoreUserWallet struct {
 	Address         string `json:"address" form:"address" binding:"required"`
 	ChainId         uint   `json:"chain_id" form:"chain_id" binding:"required"`
+	Source          string `json:"source" form:"source"`
 	AccountRef      string `json:"account_ref" form:"account_ref"`
 	WatchFromHeight int64  `json:"watch_from_height" form:"watch_from_height"`
 }
@@ -29,6 +30,29 @@ type SetAssetEnabledRequest struct {
 
 type BulkStoreUserWallet struct {
 	BulkStorage []StoreUserWallet `json:"bulk_storage" form:"bulk_storage" binding:"required"`
+}
+
+type ListWalletAddressesRequest struct {
+	ChainId    uint   `json:"chain_id" form:"chain_id"`
+	Address    string `json:"address" form:"address"`
+	Source     string `json:"source" form:"source"`
+	AccountRef string `json:"account_ref" form:"account_ref"`
+	Status     int    `json:"status" form:"status"` // 0=all, 1=watching, 2=unwatched
+	Page       int    `json:"page" form:"page"`
+	PageSize   int    `json:"page_size" form:"page_size"`
+}
+
+type SetWalletAddressStatusRequest struct {
+	ID      uint   `json:"id" form:"id"`
+	ChainId uint   `json:"chain_id" form:"chain_id"`
+	Address string `json:"address" form:"address"`
+	Status  int    `json:"status" form:"status" binding:"required"` // 1=watching, 2=unwatched
+}
+
+type DeleteWalletAddressRequest struct {
+	ID      uint   `json:"id" form:"id"`
+	ChainId uint   `json:"chain_id" form:"chain_id"`
+	Address string `json:"address" form:"address"`
 }
 
 type GetNetworkInfo struct {

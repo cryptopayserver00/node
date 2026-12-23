@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
+	"net/url"
 	"node/global"
 	"node/global/constant"
 	"node/model/node/request"
@@ -16,6 +18,7 @@ import (
 	"node/utils/wallet"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gagliardetto/solana-go"
 	solanarpc "github.com/gagliardetto/solana-go/rpc"
@@ -39,7 +42,7 @@ func (n *NService) GetBalance(c *gin.Context, req request.GetBalance) (response.
 	}
 
 	switch chainId {
-	case constant.BTC_MAINNET:
+	case constant.BTC_MAINNET, constant.BTC_TESTNET:
 		if coin != constant.BTC {
 			return empty, fmt.Errorf("unsupported coin %s on bitcoin", coin)
 		}
@@ -52,7 +55,7 @@ func (n *NService) GetBalance(c *gin.Context, req request.GetBalance) (response.
 		}
 		out.Coin = coin
 		return out, nil
-	case constant.LTC_MAINNET:
+	case constant.LTC_MAINNET, constant.LTC_TESTNET:
 		if coin != constant.LTC {
 			return empty, fmt.Errorf("unsupported coin %s on litecoin", coin)
 		}
@@ -66,16 +69,20 @@ func (n *NService) GetBalance(c *gin.Context, req request.GetBalance) (response.
 		out.Coin = coin
 		return out, nil
 	case constant.ETH_MAINNET, constant.BSC_MAINNET, constant.ARBITRUM_ONE, constant.ARBITRUM_NOVA,
-		constant.OP_MAINNET, constant.POL_MAINNET, constant.AVAX_MAINNET, constant.BASE_MAINNET:
+		constant.OP_MAINNET, constant.POL_MAINNET, constant.AVAX_MAINNET, constant.BASE_MAINNET,
+		constant.ETH_SEPOLIA, constant.BSC_TESTNET, constant.ARBITRUM_SEPOLIA, constant.OP_SEPOLIA,
+		constant.POL_TESTNET, constant.AVAX_TESTNET, constant.BASE_SEPOLIA:
 		return n.getEvmBalance(ctx, chainId, address, coin)
-	case constant.SOL_MAINNET:
-		return n.getSolBalance(ctx, address, coin)
-	case constant.TRON_MAINNET:
+	case constant.SOL_MAINNET, constant.SOL_DEVNET:
+		return n.getSolBalance(ctx, chainId, address, coin)
+	case constant.TRON_MAINNET, constant.TRON_NILE:
 		return n.getTronBalance(ctx, chainId, address, coin)
-	case constant.XRP_MAINNET:
-		return n.getXrpBalance(ctx, address, coin)
-	case constant.BCH_MAINNET:
+	case constant.XRP_MAINNET, constant.XRP_TESTNET:
+		return n.getXrpBalance(ctx, chainId, address, coin)
+	case constant.BCH_MAINNET, constant.BCH_TESTNET:
 		return n.getBchBalance(ctx, chainId, address, coin)
+	case constant.TON_MAINNET, constant.TON_TESTNET:
+		return n.getTonBalance(ctx, chainId, address, coin)
 	default:
 		return empty, fmt.Errorf("balance not supported for chain %d", chainId)
 	}
@@ -108,30 +115,136 @@ func (n *NService) getEvmBalance(ctx context.Context, chainId uint, address, coi
 	return balanceFromRaw(bal, decimals, coin)
 }
 
-func (n *NService) getSolBalance(ctx context.Context, address, coin string) (response.ClientBalanceResponse, error) {
+func (n *NService) getSolBalance(ctx context.Context, chainId uint, address, coin string) (response.ClientBalanceResponse, error) {
 	var result response.ClientBalanceResponse
-	if coin != constant.SOL {
-		// SPL omitted for now
-		return result, nil
-	}
-	rpcURL := constant.GetRPCUrlByChainId(constant.SOL_MAINNET)
+	rpcURL := constant.GetRPCUrlByChainId(chainId)
 	if strings.TrimSpace(rpcURL) == "" {
 		return result, errors.New("solana rpc not configured")
 	}
 	cli := solanarpc.New(rpcURL)
-	pk, err := solana.PublicKeyFromBase58(address)
+	owner, err := solana.PublicKeyFromBase58(address)
 	if err != nil {
 		return result, err
 	}
-	out, err := cli.GetBalance(ctx, pk, solanarpc.CommitmentConfirmed)
+
+	if coin == constant.SOL {
+		out, err := cli.GetBalance(ctx, owner, solanarpc.CommitmentConfirmed)
+		if err != nil {
+			return result, err
+		}
+		lamports := big.NewInt(0)
+		if out != nil {
+			lamports = new(big.Int).SetUint64(out.Value)
+		}
+		return balanceFromRaw(lamports, 9, coin)
+	}
+
+	ok, _, contract, decimals := sweepUtils.GetContractInfoByChainIdAndSymbol(chainId, coin)
+	if !ok || contract == "" {
+		return result, fmt.Errorf("unknown coin %s on chain %d", coin, chainId)
+	}
+	mint, err := solana.PublicKeyFromBase58(contract)
+	if err != nil {
+		return result, fmt.Errorf("invalid spl mint %s: %w", contract, err)
+	}
+	out, err := cli.GetTokenAccountsByOwner(ctx, owner,
+		&solanarpc.GetTokenAccountsConfig{Mint: mint.ToPointer()},
+		&solanarpc.GetTokenAccountsOpts{Commitment: solanarpc.CommitmentConfirmed, Encoding: solana.EncodingBase64},
+	)
 	if err != nil {
 		return result, err
 	}
-	lamports := big.NewInt(0)
+	// SPL token account layout (Token and Token-2022 share it): mint[0:32] owner[32:64] amount u64 LE [64:72].
+	total := big.NewInt(0)
 	if out != nil {
-		lamports = new(big.Int).SetUint64(uint64(out.Value))
+		for _, acc := range out.Value {
+			if acc == nil || acc.Account.Data == nil {
+				continue
+			}
+			data := acc.Account.Data.GetBinary()
+			if len(data) < 72 {
+				continue
+			}
+			total.Add(total, new(big.Int).SetUint64(binary.LittleEndian.Uint64(data[64:72])))
+		}
 	}
-	return balanceFromRaw(lamports, 9, coin)
+	return balanceFromRaw(total, decimals, coin)
+}
+
+func tonCenterHeaders() map[string]string {
+	headers := map[string]string{}
+	if key := strings.TrimSpace(global.NODE_CONFIG.Key.ToncenterApiKey); key != "" {
+		headers["X-API-Key"] = key
+	}
+	return headers
+}
+
+func (n *NService) getTonBalance(ctx context.Context, chainId uint, address, coin string) (response.ClientBalanceResponse, error) {
+	var result response.ClientBalanceResponse
+
+	if coin == constant.TON {
+		base := constant.GetTonCenterAPIBase(chainId)
+		if base == "" {
+			return result, fmt.Errorf("unsupported ton chain %d", chainId)
+		}
+		q := url.Values{}
+		q.Set("address", address)
+		var payload struct {
+			Ok     bool   `json:"ok"`
+			Result string `json:"result"`
+			Error  string `json:"error"`
+		}
+		cli := client
+		cli.URL = fmt.Sprintf("%s/getAddressBalance?%s", base, q.Encode())
+		cli.Timeout = 25 * time.Second
+		cli.Headers = tonCenterHeaders()
+		if err := cli.HTTPGet(ctx, &payload); err != nil {
+			return result, err
+		}
+		if !payload.Ok {
+			// On failure TonCenter puts the message in result (e.g. "Ratelimit exceed").
+			return result, fmt.Errorf("toncenter error: %s", firstNonEmpty(payload.Error, payload.Result, "request failed"))
+		}
+		nano := new(big.Int)
+		if _, good := nano.SetString(strings.TrimSpace(payload.Result), 10); !good {
+			nano = big.NewInt(0)
+		}
+		return balanceFromRaw(nano, 9, coin)
+	}
+
+	ok, _, master, decimals := sweepUtils.GetContractInfoByChainIdAndSymbol(chainId, coin)
+	if !ok || master == "" {
+		return result, fmt.Errorf("unknown coin %s on chain %d", coin, chainId)
+	}
+	base := constant.GetTonCenterAPIV3Base(chainId)
+	if base == "" {
+		return result, fmt.Errorf("unsupported ton chain %d", chainId)
+	}
+	q := url.Values{}
+	q.Set("owner_address", address)
+	q.Set("jetton_address", master)
+	q.Set("limit", "10")
+	var payload struct {
+		JettonWallets []struct {
+			Balance string `json:"balance"`
+		} `json:"jetton_wallets"`
+	}
+	cli := client
+	cli.URL = fmt.Sprintf("%s/jetton/wallets?%s", base, q.Encode())
+	cli.Timeout = 25 * time.Second
+	cli.Headers = tonCenterHeaders()
+	if err := cli.HTTPGet(ctx, &payload); err != nil {
+		return result, err
+	}
+	// No jetton wallet yet means the address never received this jetton.
+	total := big.NewInt(0)
+	for _, w := range payload.JettonWallets {
+		v := new(big.Int)
+		if _, good := v.SetString(strings.TrimSpace(w.Balance), 10); good {
+			total.Add(total, v)
+		}
+	}
+	return balanceFromRaw(total, decimals, coin)
 }
 
 func (n *NService) getTronBalance(ctx context.Context, chainId uint, address, coin string) (response.ClientBalanceResponse, error) {
@@ -182,14 +295,14 @@ func (n *NService) getTronBalance(ctx context.Context, chainId uint, address, co
 	return balanceFromRaw(big.NewInt(0), decimals, coin)
 }
 
-func (n *NService) getXrpBalance(ctx context.Context, address, coin string) (response.ClientBalanceResponse, error) {
+func (n *NService) getXrpBalance(ctx context.Context, chainId uint, address, coin string) (response.ClientBalanceResponse, error) {
 	var result response.ClientBalanceResponse
-	if coin != constant.XRP {
-		return result, nil
-	}
-	rpcURL := constant.GetRPCUrlByChainId(constant.XRP_MAINNET)
+	rpcURL := constant.GetRPCUrlByChainId(chainId)
 	if strings.TrimSpace(rpcURL) == "" {
 		return result, errors.New("xrp rpc not configured")
+	}
+	if coin != constant.XRP {
+		return n.getXrpIssuedBalance(ctx, chainId, rpcURL, address, coin)
 	}
 	body := map[string]any{
 		"method": "account_info",
@@ -222,6 +335,59 @@ func (n *NService) getXrpBalance(ctx context.Context, address, coin string) (res
 		return balanceFromRaw(big.NewInt(0), 6, coin)
 	}
 	return balanceFromRaw(drops, 6, coin)
+}
+
+// getXrpIssuedBalance reads an issued-currency (IOU) trust line; the contract in ChainList is the issuer.
+func (n *NService) getXrpIssuedBalance(ctx context.Context, chainId uint, rpcURL, address, coin string) (response.ClientBalanceResponse, error) {
+	var result response.ClientBalanceResponse
+	ok, _, issuer, _ := sweepUtils.GetContractInfoByChainIdAndSymbol(chainId, coin)
+	if !ok || issuer == "" {
+		return result, fmt.Errorf("unknown coin %s on chain %d", coin, chainId)
+	}
+	body := map[string]any{
+		"method": "account_lines",
+		"params": []map[string]any{{
+			"account":      address,
+			"peer":         issuer,
+			"ledger_index": "validated",
+		}},
+	}
+	var payload struct {
+		Result struct {
+			Status string `json:"status"`
+			Lines  []struct {
+				Balance  string `json:"balance"`
+				Currency string `json:"currency"`
+			} `json:"lines"`
+		} `json:"result"`
+	}
+	cli := client
+	cli.URL = rpcURL
+	cli.Headers = nil
+	if err := cli.HTTPPost(ctx, body, &payload); err != nil {
+		return result, err
+	}
+	result.Coin = coin
+	result.Amount = "0"
+	if payload.Result.Status != "success" {
+		return result, nil
+	}
+	for _, line := range payload.Result.Lines {
+		if !strings.EqualFold(line.Currency, coin) {
+			continue
+		}
+		amount := strings.TrimSpace(line.Balance)
+		if f, err := strconv.ParseFloat(amount, 64); err == nil {
+			if f < 0 {
+				// Negative means the account is the issuer side of this line, not a holder.
+				return result, nil
+			}
+			result.Balance = f
+			result.Amount = amount
+		}
+		return result, nil
+	}
+	return result, nil
 }
 
 func (n *NService) getBchBalance(ctx context.Context, chainId uint, address, coin string) (response.ClientBalanceResponse, error) {
